@@ -42,7 +42,6 @@ class Router:
         assistant: list[str] = []
         error: str | None = None
         completed = False
-        saw_session = bool(chat.external_session_id)
         try:
             # Only chats with an access mode pass it on, so engines without one still work.
             mode = {"policy": chat.policy} if chat.policy else {}
@@ -52,9 +51,9 @@ class Router:
                 if event.session_id and event.session_id != chat.external_session_id:
                     chat.external_session_id = event.session_id
                     self._chats[chat_id] = chat
-                    if not saw_session:
-                        self.store.post(chat, "session")
-                        saw_session = True
+                    # Also when an engine hands out a new id mid-chat: the next turn,
+                    # possibly in another process, resumes from what Logbook says.
+                    self.store.post(chat, "session")
                 if event.type == "text" and event.text:
                     assistant.append(event.text)
                 elif event.type == "tool":

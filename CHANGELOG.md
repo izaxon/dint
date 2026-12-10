@@ -10,6 +10,11 @@
 - **Kill switch.** `dint stop` cancels the turns `dint serve` is running and refuses new jobs until `dint resume` (`DINT_JOBS_STOPPED=1` does the same from the environment).
 - **Breaking:** a job without `cwd` is rejected unless `DINT_JOB_CWD` names a folder. It used to run in whatever folder `dint serve` was started from. A relative `cwd` is rejected as well.
 - `dint job` reports a rejected job and its reason instead of waiting; `dint status` shows the job policy.
+- Long chats are read in full: `dint list`, `dint last` and resuming a chat no longer stop at the first 100 rows.
+- `dint chats` lists every chat. Chat headers get a `#chat-header` tag so they are found however many turns have been posted since; chats started before this are listed while they are among the most recent rows.
+- Turns are ordered by their `parentId` chain instead of by timestamp, so rows posted within the same instant no longer swap places. New rows carry millisecond timestamps.
+- A changed engine session id is written to Logbook when it changes, not only the first time, so the next turn resumes the right session after a restart.
+- A message with text after its JSON object (`{"prompt":"…"} thanks`) is parsed instead of ignored.
 
 ## 0.2.0
 
