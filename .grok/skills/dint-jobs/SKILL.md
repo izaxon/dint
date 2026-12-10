@@ -74,6 +74,14 @@ Parse JSON after the first `{`. Keep `role` in `header` / `session` / `user` / `
 
 Every turn ends in a `bot` or an `error` row (`no reply`, `interrupted`, or the engine's error), so the job is finished once one of them follows the `user` row. From a shell on the serve machine, `dint job --wait <engine> "<task>"` does the polling and `dint last <chatId>` prints the reply.
 
+## From a hosted Codicent project
+
+When the machine is not reachable (the agent runs in the cloud), `dint serve` can poll a Codicent project instead (`DINT_INTAKE_*`, see the README). The contract is the same with three differences:
+
+- Post the job in that project and address it to it: `@<project> #job {"engine":"claude","cwd":"C:/src/myproj","prompt":"…"}`. Leave out engine tags and `#chat-…` tags; Codicent acts on some tags.
+- The answer comes to you: after `#job-run`, a `#job-done` or `#job-failed` row is posted as a reply to it, with `jobId`, `chatId`, `status`, `text` (first 4000 characters, `truncated` says if there was more) and `error`. Follow the replies of your job message (`GetChildMessages`), since a reply replaces its parent in the project feed. The full chat is only in the Logbook on the serve machine.
+- Expect up to the poll interval (15 s by default) before `#job-run`. A job that waited longer than the machine allows (15 minutes by default) gets `#job-rejected`; post it again if it should still run.
+
 ## Limits (v0)
 
 Bot text is written when the engine finishes, not streamed into Logbook. A turn whose process died leaves the chat at `working`; nothing marks it failed yet.

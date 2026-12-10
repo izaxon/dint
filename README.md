@@ -136,6 +136,41 @@ Grok and Copilot only have the one switch here, so the two lower modes are the s
 
 `dint stop` is the kill switch: it cancels the turns `dint serve` is running and refuses new jobs until `dint resume`.
 
+### Jobs from somewhere else (Codicent intake)
+
+The webhook only works for a Logbook on this machine. To take jobs from an assistant that runs somewhere else, point `dint serve` at a project on a Codicent server. It asks that project for new `#job` and `#cancel` messages every few seconds over HTTPS, so nothing has to reach this machine and no port is opened.
+
+```
+DINT_INTAKE_URL=https://codicent.com
+DINT_INTAKE_PROJECT=dintjobs
+DINT_INTAKE_TOKEN=<API token for that project>
+DINT_JOB_SENDERS=<your Codicent nickname>
+DINT_JOB_ROOTS=C:\src
+```
+
+Post the job in that project, addressed to it:
+
+```
+@dintjobs #job {"engine":"claude","cwd":"C:/src/myproj","prompt":"Summarize this repo"}
+```
+
+dint answers in the same project, each row a reply to the one before:
+
+| Row | When | Carries |
+| --- | --- | --- |
+| `#job-run` | the job was accepted | `chatId`, `sender`, `policy`, `cwd` |
+| `#job-rejected` | it was refused | `reason` |
+| `#job-done` / `#job-failed` | the turn ended | `text` (first 4000 characters of the reply), `error` |
+| `#cancel-run` | a `#cancel` was handled | `status` |
+
+Use the `chatId` from `#job-run` to continue (`{"chatId":"…","prompt":"…"}`) or cancel (`#cancel {"chatId":"…"}`). The chat itself, with tool calls and the whole reply, stays in the local Logbook (`dint list <chat>`); only these status rows leave the machine.
+
+- The intake always counts as an "other Logbook" in the table above, whatever `LOGBOOK_URL` is: without `DINT_JOB_SENDERS` and `DINT_JOB_ROOTS` dint does not poll at all, and jobs run `read-only` until `DINT_JOB_POLICY` / `DINT_JOB_MAX_POLICY` say otherwise. Those two also apply to jobs from the local Logbook.
+- The sender is the Codicent account that posted the message. A job must be addressed to `DINT_INTAKE_PROJECT` (or a project in `DINT_JOB_PROJECTS`, if you set that).
+- Messages that were already in the project when dint first connected are not run. A job that is older than `DINT_INTAKE_MAX_AGE` seconds (default 900) when dint sees it, say because the machine was off, is rejected instead of run late.
+- `DINT_INTAKE_INTERVAL` is the seconds between polls (default 15). `dint status` shows the intake and its policy.
+- Use a project of its own. Codicent acts on some tags (`#ai`, `#chat`, …), so keep them out of prompts posted there.
+
 Agents should use Logbook MCP (`post_message` / `get_messages`) rather than a dint MCP. The contract is in [`.grok/skills/dint-jobs/SKILL.md`](.grok/skills/dint-jobs/SKILL.md).
 
 ## Ledger

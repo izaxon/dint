@@ -4,6 +4,7 @@ import os
 import shutil
 
 from dint.envfile import home_dir
+from dint.intake import Intake
 from dint.logbook import LogbookError, default_logbook
 from dint.logbook.rest import RestLogbook
 from dint.policy import JobPolicy, stopped
@@ -57,6 +58,20 @@ def run_status() -> int:
             print(f"note:      {problem} - every job will be rejected")
     except ValueError as e:
         print(f"jobs:      FAIL  {e}")
+        failed += 1
+
+    try:
+        intake = Intake.from_env()
+        if intake is None:
+            print("intake:    off  (DINT_INTAKE_URL not set)")
+        else:
+            print(f"intake:    {intake.describe()}")
+            remote_policy = intake.policy()
+            print("           " + "; ".join(remote_policy.describe()))
+            for problem in remote_policy.problems():
+                print(f"note:      {problem} - the intake is not polled")
+    except ValueError as e:
+        print(f"intake:    FAIL  {e}")
         failed += 1
 
     engine = pick_engine()
