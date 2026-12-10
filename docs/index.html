@@ -3,203 +3,199 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>dint — the CLIs do the work, the ledger remembers</title>
-<meta name="description" content="One local chat API over Claude, Codex, Grok, and Copilot. Official engine CLIs do the work. Codicent Logbook is the append-only ledger. Jobs are just tagged messages.">
+<title>dint — post a job in Codicent, your own machine does the work</title>
+<meta name="description" content="dint is a small local CLI. It polls a hosted Codicent project for #job messages over outbound HTTPS, runs them with the official Claude, Codex, Grok or Copilot CLI, and replies with accepted, done or failed. The full chat stays on your machine.">
 <meta property="og:title" content="dint">
-<meta property="og:description" content="One local chat API. Engine CLIs do the work. Codicent Logbook is the ledger.">
+<meta property="og:description" content="Post a #job in Codicent. dint polls for it, runs an engine CLI locally, and replies. The full chat stays in your local Logbook.">
 <meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B0D0F'/%3E%3Crect x='7' y='7' width='18' height='18' rx='3' fill='%236EE7C5'/%3E%3Crect x='12' y='12' width='8' height='8' rx='1.5' fill='%230B0D0F'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#020205">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230A0618'/%3E%3Crect x='7' y='7' width='18' height='18' rx='3' fill='%237C3AED'/%3E%3Crect x='12' y='12' width='8' height='8' rx='1.5' fill='%230A0618'/%3E%3C/svg%3E">
 <style>
   :root{
-    --accent:#6EE7C5;
-    --canvas:#0B0D0F;
-    --surface:#101317;
-    --text:#ECEEF0;
-    --muted:#98A0A8;
-    --dim:#6B747C;
-    --border:rgba(255,255,255,0.09);
-    --hairline:rgba(255,255,255,0.07);
+    --canvas:#020205;
+    --surface:#0A0618;
+    --violet:#7C3AED;
+    --violet-hi:#8B5CF6;
+    --lavender:#C4B5FD;
+    --lavender-soft:#DDD6FE;
+    --amber:#FBBF24;
+    --text:#F1EEFB;
+    --muted:#B9B1D6;
+    --dim:#958CB4;
+    --border:rgba(196,181,253,.14);
+    --hairline:rgba(196,181,253,.09);
+    --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SFMono-Regular","Cascadia Mono","Segoe UI Mono",Menlo,Consolas,"Liberation Mono",monospace;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0;background:var(--canvas)}
   html{scroll-behavior:smooth}
-  body{color:var(--text);font-family:'IBM Plex Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-  a{color:var(--accent);text-decoration:none}
-  a:hover{color:var(--text)}
-  ::selection{background:var(--accent);color:var(--canvas)}
-  h1,h2,h3{font-family:'Space Grotesk',sans-serif;letter-spacing:-0.02em}
-  .wrap{position:relative;z-index:1;max-width:1080px;margin:0 auto;padding:0 clamp(20px,5vw,48px)}
-  .bg-grid{position:absolute;inset:0;pointer-events:none;opacity:.38;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:56px 56px;-webkit-mask-image:linear-gradient(180deg,#000,transparent 78%);mask-image:linear-gradient(180deg,#000,transparent 78%)}
-  .bg-glow{position:absolute;top:0;left:50%;width:820px;height:520px;pointer-events:none;opacity:.38;background:radial-gradient(circle,color-mix(in oklab,var(--accent) 38%,transparent),transparent 68%);filter:blur(18px);transform:translate(-50%,-46%)}
+  @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+  body{color:var(--text);font-family:var(--sans);line-height:1.5;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+  a{color:var(--lavender);text-decoration:underline;text-decoration-color:rgba(196,181,253,.35);text-underline-offset:3px}
+  a:hover{color:var(--text);text-decoration-color:currentColor}
+  :focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:6px}
+  ::selection{background:var(--violet);color:#fff}
+  h1,h2,h3{letter-spacing:-0.02em;font-weight:650}
+  code{font-family:var(--mono);font-size:.9em;color:var(--lavender-soft);background:rgba(124,58,237,.14);border:1px solid rgba(124,58,237,.22);padding:.05em .35em;border-radius:5px;overflow-wrap:anywhere}
 
-  nav{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px clamp(20px,5vw,48px);backdrop-filter:blur(14px);background:rgba(11,13,15,.66);border-bottom:1px solid rgba(255,255,255,.06)}
-  .brand{display:flex;align-items:center;gap:10px;color:var(--text);font-family:'Space Grotesk';font-weight:600;font-size:17px}
-  .mark{width:18px;height:18px;position:relative}
+  .skip{position:absolute;left:12px;top:-60px;z-index:50;background:var(--violet);color:#fff;padding:10px 14px;border-radius:8px;text-decoration:none}
+  .skip:focus{top:12px}
+
+  .wrap{position:relative;z-index:1;max-width:1100px;margin:0 auto;padding-inline:clamp(18px,5vw,48px)}
+  .bg-glow{position:absolute;top:0;left:50%;width:min(900px,140vw);height:560px;pointer-events:none;opacity:.5;background:radial-gradient(closest-side,rgba(124,58,237,.38),transparent);filter:blur(24px);transform:translate(-50%,-48%)}
+
+  .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px clamp(18px,5vw,48px);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);background:rgba(2,2,5,.78);border-bottom:1px solid var(--hairline)}
+  .brand{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:650;font-size:17px;text-decoration:none;letter-spacing:-.01em}
+  .mark{width:18px;height:18px;position:relative;flex:none}
   .mark i,.mark b{position:absolute;display:block;border-radius:3px}
-  .mark i{inset:0;background:var(--accent)}
+  .mark i{inset:0;background:var(--violet)}
   .mark b{inset:5px;background:var(--canvas)}
-  .nav-links{display:flex;align-items:center;gap:22px;font-size:14.5px}
-  .nav-links a{color:#B7BEC5}
+  .nav-links{display:flex;align-items:center;gap:clamp(12px,2.4vw,22px);font-size:14.5px}
+  .nav-links a{color:var(--muted);text-decoration:none}
   .nav-links a:hover{color:var(--text)}
-  .nav-cta{border:1px solid rgba(255,255,255,.14);padding:8px 14px;border-radius:9px;color:var(--text)!important;font-weight:500}
-  .nav-cta:hover{border-color:var(--accent)}
-  @media(max-width:560px){.nav-links a.hide-sm{display:none}}
+  .nav-cta{border:1px solid var(--border);padding:7px 13px;border-radius:9px;color:var(--text)!important;font-weight:550}
+  .nav-cta:hover{border-color:var(--lavender)}
+  @media(max-width:640px){.nav-links a.hide-sm{display:none}}
 
-  header{padding-top:clamp(48px,8vw,88px);padding-bottom:clamp(40px,6vw,72px)}
-  .pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border:1px solid rgba(255,255,255,.12);border-radius:999px;font-family:'JetBrains Mono';font-size:12px;color:#B7BEC5;margin-bottom:22px}
-  .pill .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
-  h1{font-weight:600;font-size:clamp(36px,5.4vw,60px);line-height:1.04;margin:0 0 20px;text-wrap:balance}
-  h1 .hl{color:var(--accent)}
-  .lede{font-size:clamp(16px,2vw,19px);line-height:1.6;color:var(--muted);max-width:48ch;margin:0 0 32px}
+  header{padding-top:clamp(44px,8vw,84px);padding-bottom:clamp(36px,6vw,64px)}
+  h1{font-size:clamp(34px,5.4vw,58px);line-height:1.05;margin:0 0 20px;text-wrap:balance}
+  h1 .hl{color:var(--lavender)}
+  .lede{font-size:clamp(16px,2vw,19px);line-height:1.6;color:var(--muted);max-width:52ch;margin:0 0 30px}
   .cta-row{display:flex;flex-wrap:wrap;gap:12px}
-  .btn-primary{display:inline-flex;align-items:center;gap:8px;background:var(--accent);color:#0B0D0F!important;font-family:'Space Grotesk';font-weight:600;padding:13px 22px;border-radius:11px}
-  .btn-primary:hover{filter:brightness(1.06)}
-  .btn-ghost{display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,.16);color:var(--text)!important;font-family:'Space Grotesk';font-weight:500;padding:13px 20px;border-radius:11px}
-  .btn-ghost:hover{border-color:rgba(255,255,255,.34)}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;padding:12px 20px;border-radius:11px;text-decoration:none;font-size:15px}
+  .btn-primary{background:var(--violet);color:#fff!important;box-shadow:0 8px 30px -10px rgba(124,58,237,.7)}
+  .btn-primary:hover{background:var(--violet-hi)}
+  .btn-ghost{border:1px solid var(--border);color:var(--text)!important;background:rgba(10,6,24,.5)}
+  .btn-ghost:hover{border-color:var(--lavender)}
 
-  .hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:clamp(28px,5vw,56px);align-items:center}
-  @media(max-width:860px){.hero-grid{grid-template-columns:1fr}}
-
-  .code-card{border:1px solid var(--border);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.01));overflow:hidden}
-  .code-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--hairline);font-family:'JetBrains Mono';font-size:12px;color:var(--dim)}
+  /* Terminal */
+  .term{margin:clamp(36px,5vw,56px) 0 0;border:1px solid rgba(124,58,237,.38);border-radius:16px;background:linear-gradient(180deg,#0D0820,#06030F);overflow:hidden;box-shadow:0 30px 80px -40px rgba(124,58,237,.6)}
+  .term-head{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--hairline);font-family:var(--mono);font-size:12.5px;color:var(--dim)}
   .dots{display:flex;gap:6px}
-  .dots i{width:10px;height:10px;border-radius:50%;background:#3A4048}
-  pre{margin:0;padding:18px;font-family:'JetBrains Mono';font-size:12.8px;line-height:1.75;color:#B7BEC5;overflow-x:auto}
-  .c-c{color:#5B6472}
-  .c-k{color:#7AA2F7}
-  .c-s{color:var(--accent)}
-  .c-w{color:#ECEEF0}
+  .dots i{width:10px;height:10px;border-radius:50%;background:#2A2142}
+  .term-head .where{margin-left:auto;color:var(--dim)}
+  pre{margin:0;padding:18px 20px;font-family:var(--mono);font-size:13.5px;line-height:1.75;color:var(--muted);overflow-x:auto;tab-size:2}
+  .term pre{font-size:14px}
+  .c-c{color:#8A80AA}
+  .c-k{color:var(--lavender)}
+  .c-s{color:#E9E3FF}
+  .c-t{color:var(--lavender-soft);font-weight:600}
+  .c-ok{color:var(--amber)}
+  .c-w{color:var(--text)}
+  @media(max-width:640px){
+    pre,.term pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}
+    .term-head .where{display:none}
+  }
 
-  .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;margin-top:clamp(40px,6vw,68px);background:var(--hairline);border:1px solid var(--hairline);border-radius:14px;overflow:hidden}
-  .strip .cell{padding:20px 22px;background:var(--surface)}
-  .strip .big{font-family:'Space Grotesk';font-weight:600;font-size:22px}
-  .strip .small{font-size:13px;color:#8B9299;margin-top:4px}
-  @media(max-width:720px){.strip{grid-template-columns:1fr 1fr}}
 
-  section{padding-top:clamp(56px,8vw,92px);padding-bottom:clamp(40px,6vw,64px);scroll-margin-top:76px}
-  .eyebrow{font-family:'JetBrains Mono';font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:12px}
-  h2{font-weight:600;font-size:clamp(26px,3.6vw,38px);line-height:1.1;margin:0 0 14px}
-  .sec p.lead{font-size:17px;line-height:1.6;color:var(--muted);max-width:62ch;margin:0 0 28px}
-
-  .why{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--hairline);border:1px solid var(--hairline);border-radius:16px;overflow:hidden}
-  .why article{background:var(--surface);padding:24px}
-  .why h3{margin:0 0 8px;font-size:17px}
-  .why p{margin:0;font-size:14.5px;line-height:1.55;color:var(--muted)}
-  @media(max-width:800px){.why{grid-template-columns:1fr}}
+  section{padding-top:clamp(52px,8vw,88px);padding-bottom:clamp(28px,5vw,48px);scroll-margin-top:72px}
+  .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--lavender);margin-bottom:12px}
+  .eyebrow.amber{color:var(--amber)}
+  h2{font-size:clamp(25px,3.6vw,36px);line-height:1.12;margin:0 0 14px;text-wrap:balance}
+  p.lead{font-size:17px;line-height:1.6;color:var(--muted);max-width:64ch;margin:0 0 28px}
 
   .flow{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-  .flow .step{border:1px solid var(--border);border-radius:14px;padding:22px;background:rgba(255,255,255,.02)}
-  .flow .n{font-family:'JetBrains Mono';font-size:12px;color:var(--accent);margin-bottom:10px}
-  .flow h3{margin:0 0 8px;font-size:16px}
-  .flow p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.55}
-  @media(max-width:800px){.flow{grid-template-columns:1fr}}
+  .card{border:1px solid var(--border);border-radius:14px;padding:22px;background:var(--surface)}
+  .card h3{margin:0 0 8px;font-size:16.5px}
+  .card p{margin:0;color:var(--muted);font-size:15px;line-height:1.6}
+  @media(max-width:860px){.flow{grid-template-columns:1fr}}
 
-  .engines{display:flex;flex-wrap:wrap;gap:8px}
-  .chip{font-family:'JetBrains Mono';font-size:13px;padding:8px 12px;border:1px solid var(--hairline);border-radius:8px;background:rgba(255,255,255,.04);color:#C6CCD2}
+  .rows{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+  .row-tag{display:inline-block;font-family:var(--mono);font-size:13.5px;font-weight:600;padding:4px 10px;border-radius:7px;margin-bottom:12px;background:rgba(124,58,237,.18);color:var(--lavender-soft);border:1px solid rgba(124,58,237,.35)}
+  .row-tag.ok{background:rgba(251,191,36,.1);color:var(--amber);border-color:rgba(251,191,36,.3)}
+  .rows .carries{margin-top:12px;font-size:13.5px;color:var(--dim)}
+  @media(max-width:720px){.rows{grid-template-columns:1fr}}
 
-  table{width:100%;border-collapse:collapse;font-size:14px}
-  th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--hairline);vertical-align:top}
-  th{font-family:'Space Grotesk';font-size:13px;color:#B7BEC5}
-  .table-wrap{border:1px solid var(--border);border-radius:14px;overflow:auto;background:rgba(255,255,255,.02)}
-  code{font-family:'JetBrains Mono';font-size:12.5px}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+  .split .card h3{display:flex;align-items:center;gap:10px}
+  @media(max-width:720px){.split{grid-template-columns:1fr}}
 
-  footer{border-top:1px solid var(--hairline);padding:28px clamp(20px,5vw,48px) 48px;color:var(--dim);font-size:13.5px;display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between}
+  .guard{display:grid;grid-template-columns:1.05fr .95fr;gap:clamp(20px,4vw,40px);align-items:start}
+  .guard ul{list-style:none;margin:0;padding:0;display:grid;gap:14px}
+  .guard li{border-left:2px solid var(--violet);padding:4px 0 4px 16px}
+  .guard li strong{display:block;color:var(--text);font-weight:600;margin-bottom:2px}
+  .guard li span{color:var(--muted);font-size:15px;line-height:1.6}
+  @media(max-width:860px){.guard{grid-template-columns:1fr}}
+
+  .code-card{border:1px solid var(--border);border-radius:14px;background:var(--surface);overflow:hidden;min-width:0}
+  .code-head{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--hairline);font-family:var(--mono);font-size:12.5px;color:var(--dim)}
+
+  .engines{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .chip{font-family:var(--mono);font-size:13.5px;padding:7px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--lavender-soft)}
+
+  .links{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:22px;font-size:15px}
+
+  footer{position:relative;z-index:1;border-top:1px solid var(--hairline);margin-top:clamp(40px,6vw,72px);padding:28px clamp(18px,5vw,48px) 48px;color:var(--dim);font-size:14px;display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between}
+  footer nav{display:flex;flex-wrap:wrap;gap:10px 20px}
 </style>
 </head>
 <body>
-<div class="bg-grid"></div>
-<div class="bg-glow"></div>
+<a class="skip" href="#main">Skip to content</a>
+<div class="bg-glow" aria-hidden="true"></div>
 
-<nav>
-  <a class="brand" href="#">
+<nav class="topbar" aria-label="Primary">
+  <a class="brand" href="#top" aria-label="dint, back to top">
     <span class="mark" aria-hidden="true"><i></i><b></b></span>
     dint
   </a>
   <div class="nav-links">
-    <a class="hide-sm" href="#why">Why</a>
-    <a class="hide-sm" href="#how">How</a>
-    <a class="hide-sm" href="https://github.com/izaxon/dint#readme">Docs</a>
+    <a class="hide-sm" href="#how">How it works</a>
+    <a class="hide-sm" href="#replies">Replies</a>
+    <a class="hide-sm" href="#guardrails">Guardrails</a>
+    <a href="#install">Install</a>
     <a class="nav-cta" href="https://github.com/izaxon/dint">GitHub</a>
   </div>
 </nav>
 
-<header class="wrap">
-  <div class="hero-grid">
-    <div>
-      <div class="pill"><span class="dot"></span> v0 · local · four engines</div>
-      <h1>The CLIs do the work.<br><span class="hl">The ledger remembers.</span></h1>
-      <p class="lede">One local chat API over Claude, Codex, Grok, and Copilot. Official engines run the turn. Codicent Logbook is the append-only store. A job is just a tagged message.</p>
-      <div class="cta-row">
-        <a class="btn-primary" href="https://github.com/izaxon/dint">Open the repo</a>
-        <a class="btn-ghost" href="https://github.com/izaxon/dint#install">Install</a>
-      </div>
-    </div>
-    <div class="code-card" aria-label="Example CLI">
-      <div class="code-head"><span class="dots"><i></i><i></i><i></i></span> terminal</div>
-      <pre><span class="c-c"># one process owns in-flight jobs</span>
-<span class="c-k">dint</span> serve
-
-<span class="c-c"># enqueue work as a Logbook message</span>
-<span class="c-k">dint</span> job grok <span class="c-s">"Summarize this repo"</span>
-<span class="c-c"># job    &lt;logbook-id&gt;</span>
-<span class="c-c"># chat   &lt;chat_id&gt;</span>
-
-<span class="c-k">dint</span> list &lt;chat_id&gt;</pre>
-    </div>
+<main id="main" tabindex="-1">
+<header id="top" class="wrap">
+  <h1>Post a job in Codicent.<br><span class="hl">Your own machine does the work.</span></h1>
+  <p class="lede">dint asks a hosted Codicent project for new <code>#job</code> messages over outbound HTTPS, runs each one with the official Claude, Codex, Grok or Copilot CLI, and answers in the same thread. No inbound connection is needed for hosted jobs. Codicent gets status and a short result preview. The full chat stays in your local Logbook.</p>
+  <div class="cta-row">
+    <a class="btn btn-primary" href="https://github.com/izaxon/dint#jobs-from-somewhere-else-codicent-intake">Set up the intake</a>
+    <a class="btn btn-ghost" href="#install">Install</a>
   </div>
-  <div class="strip">
-    <div class="cell"><div class="big">4</div><div class="small">Official CLIs, not reimplemented</div></div>
-    <div class="cell"><div class="big">#job</div><div class="small">Work is a tagged Logbook post</div></div>
-    <div class="cell"><div class="big">parentId</div><div class="small">Codicent-style conversation chain</div></div>
-    <div class="cell"><div class="big">MIT</div><div class="small">Small Python package, no deps</div></div>
-  </div>
+
+  <figure class="term" aria-labelledby="term-cap">
+    <div class="term-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> <span id="term-cap">one job, start to finish</span><span class="where">example · fictional project</span></div>
+<pre tabindex="0"><span class="c-c"># 1. someone you allowed posts in the hosted project "lantern-jobs"</span>
+<span class="c-k">@lantern-jobs</span> <span class="c-t">#job</span> {<span class="c-s">"engine"</span>:<span class="c-s">"claude"</span>,<span class="c-s">"cwd"</span>:<span class="c-s">"/work/lantern"</span>,
+  <span class="c-s">"prompt"</span>:<span class="c-s">"Why does the nightly export skip some rows?"</span>}
+
+<span class="c-c"># 2. dint serve, on your machine, polls the project every 15 s and replies</span>
+<span class="c-ok">#job-run</span>     chatId <span class="c-w">7a41c0e2d9b3</span> · sender <span class="c-w">mira</span> · policy <span class="c-w">read-only</span> · cwd <span class="c-w">/work/lantern</span>
+<span class="c-ok">#job-done</span>    text <span class="c-s">"The export filter compares local time with UTC."</span>
+             <span class="c-c">(a preview: the first 4000 characters of the reply)</span>
+
+<span class="c-c"># 3. continue the same chat from Codicent</span>
+<span class="c-k">@lantern-jobs</span> <span class="c-t">#job</span> {<span class="c-s">"chatId"</span>:<span class="c-s">"7a41c0e2d9b3"</span>,<span class="c-s">"prompt"</span>:<span class="c-s">"Suggest a fix."</span>}
+
+<span class="c-c"># 4. back at your machine: every turn and tool call, in full</span>
+<span class="c-w">$</span> <span class="c-k">dint</span> list 7a41 --full</pre>
+  </figure>
+
 </header>
 
-<section id="why" class="wrap sec">
-  <div class="eyebrow">Why it exists</div>
-  <h2>Agents already have CLIs. They do not share a ledger.</h2>
-  <p class="lead">Claude Code, Codex, Grok, and Copilot each keep their own sessions, transcripts, and resume ids. That is fine for a terminal. It is a poor inbox: nothing to search later, nothing to enqueue from another tool, no common #user / #bot thread.</p>
-  <div class="why">
-    <article>
-      <h3>Do not wrap the model</h3>
-      <p>dint does not call the model APIs itself. It spawns the official CLI, streams events, and resumes with the engine’s own session id.</p>
-    </article>
-    <article>
-      <h3>Logbook is the store</h3>
-      <p>Every chat is an append-only Codicent thread: header, then #user and #bot turns chained with parentId. The ledger is Logbook, not a dint database.</p>
-    </article>
-    <article>
-      <h3>Jobs are messages</h3>
-      <p>Post <code>@project #job #grok …</code> and <code>dint serve</code> runs it. Ack is <code>#job-run</code>, so the webhook does not loop. Same path as an interactive send.</p>
-    </article>
-  </div>
-</section>
-
-<section id="how" class="wrap sec">
-  <div class="eyebrow">How it fits</div>
-  <h2>A thin router between CLIs and Logbook.</h2>
-  <p class="lead">start_chat, send, cancel. Engines do the work. ChatLog writes the thread. Serve turns Logbook webhooks into background turns.</p>
+<section id="how" class="wrap" aria-labelledby="how-h">
+  <div class="eyebrow">How it works</div>
+  <h2 id="how-h">A hosted inbox, a local worker.</h2>
+  <p class="lead">The CLIs do the work, the ledger remembers. Codicent is where you or an assistant drop the job. <code>dint serve</code> picks it up, runs the engine in a folder you allowed, and posts back what happened.</p>
   <div class="flow">
-    <div class="step">
-      <div class="n">01</div>
-      <h3>Start a chat</h3>
-      <p>Pick an engine and a working directory. dint posts a header in Logbook and keeps the native session id when the CLI returns one.</p>
+    <div class="card">
+      <h3>Post a <code>#job</code> in a project of its own</h3>
+      <p>Address it to the intake project, as JSON with <code>engine</code>, <code>cwd</code> and <code>prompt</code>. Any client that can post to Codicent can enqueue work, including another assistant.</p>
     </div>
-    <div class="step">
-      <div class="n">02</div>
-      <h3>Send a turn</h3>
-      <p>The CLI streams JSONL. dint maps that to text, tools, and errors, then writes the user prompt and the joined bot reply onto the same parentId chain.</p>
+    <div class="card">
+      <h3><code>dint serve</code> asks for new jobs</h3>
+      <p>Every few seconds (15 by default) it asks the project for new <code>#job</code> and <code>#cancel</code> messages over HTTPS. It checks each job against your policy before anything runs.</p>
     </div>
-    <div class="step">
-      <div class="n">03</div>
-      <h3>Or post a job</h3>
-      <p>Keep <code>dint serve</code> running. A <code>#job</code> message is enough — from the CLI, from Logbook, or from anything that can PostMessage.</p>
+    <div class="card">
+      <h3>An official engine CLI runs it</h3>
+      <p>dint does not reimplement the model. It starts the real CLI in the job's folder, keeps the engine's own session id, and writes every turn to the local Logbook.</p>
     </div>
   </div>
-  <p class="lead" style="margin-top:36px">Engines on PATH today</p>
+  <p class="lead" style="margin:32px 0 0">Engines on PATH</p>
   <div class="engines">
     <span class="chip">claude</span>
     <span class="chip">codex</span>
@@ -208,53 +204,112 @@
   </div>
 </section>
 
-<section class="wrap sec">
-  <div class="eyebrow">Status</div>
-  <h2>v0 is a local router, not a product yet.</h2>
-  <p class="lead">Interactive send and webhook jobs work against a local logbook-server. Follow-ups use the engine session. What is still rough: no HTTP chat API, jobs are one-shot, serve must stay up, and <code>dint chats</code> previews the last message rather than a title.</p>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr><th>You can</th><th>Not yet</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>Chat from the CLI or Python <code>Router</code></td>
-          <td>Hosted multi-user service</td>
-        </tr>
-        <tr>
-          <td>Enqueue <code>#job</code> for Claude / Codex / Grok / Copilot</td>
-          <td>Follow-up jobs on an existing chat from Logbook</td>
-        </tr>
-        <tr>
-          <td>Read the reply with <code>dint last</code>, the thread with <code>dint list --full</code></td>
-          <td>Small UI (planned after an HTTP API)</td>
-        </tr>
-      </tbody>
-    </table>
+<section id="replies" class="wrap" aria-labelledby="replies-h">
+  <div class="eyebrow">Replies</div>
+  <h2 id="replies-h">Follow a job in Codicent.</h2>
+  <p class="lead">dint answers in the same Codicent project, each row a reply to the one before, so the job reads as one thread.</p>
+  <div class="rows">
+    <div class="card">
+      <span class="row-tag ok">#job-run</span>
+      <h3>Accepted</h3>
+      <p>The job passed the policy and dint queued the turn.</p>
+      <div class="carries">Carries <code>chatId</code>, <code>sender</code>, <code>policy</code>, <code>cwd</code></div>
+    </div>
+    <div class="card">
+      <span class="row-tag">#job-done</span> <span class="row-tag">#job-failed</span>
+      <h3>Done or failed</h3>
+      <p>The turn ended. You get a short preview of the answer, or the error.</p>
+      <div class="carries">Carries <code>text</code> (first 4000 characters), <code>error</code></div>
+    </div>
+    <div class="card">
+      <span class="row-tag">#job-rejected</span>
+      <h3>Refused</h3>
+      <p>Wrong sender, a folder outside the allowed roots, a mode above the ceiling, or a job that arrived too late.</p>
+      <div class="carries">Carries <code>reason</code></div>
+    </div>
+    <div class="card">
+      <span class="row-tag">#cancel-run</span>
+      <h3>Cancelled</h3>
+      <p>Post <code>@lantern-jobs #cancel {"chatId":"7a41c0e2d9b3"}</code> to stop a running turn from Codicent.</p>
+      <div class="carries">Carries <code>status</code></div>
+    </div>
+  </div>
+  <div class="split">
+    <div class="card">
+      <h3>What Codicent receives</h3>
+      <p>Dint posts the status rows above, with a preview of the reply. Use the <code>chatId</code> from <code>#job-run</code> to continue or cancel the chat.</p>
+    </div>
+    <div class="card">
+      <h3>What stays local</h3>
+      <p>The whole chat, with tool calls and the complete reply, as an append-only thread in your Logbook. Read it with <code>dint list &lt;chat&gt; --full</code> or <code>dint last &lt;chat&gt;</code>.</p>
+    </div>
   </div>
 </section>
 
-<section class="wrap sec">
+<section id="guardrails" class="wrap" aria-labelledby="guard-h">
+  <div class="eyebrow amber">Guardrails</div>
+  <h2 id="guard-h">A job is a prompt that runs on your machine. dint checks it first.</h2>
+  <p class="lead">For a hosted project, dint does not poll at all until you name who may post jobs and where they may run.</p>
+  <div class="guard">
+    <ul>
+      <li><strong>Allowed senders</strong><span><code>DINT_JOB_SENDERS</code> lists the Codicent accounts whose jobs run. Anyone else gets <code>#job-rejected</code>.</span></li>
+      <li><strong>Allowed working directories</strong><span><code>DINT_JOB_ROOTS</code> lists the folders a job may name as <code>cwd</code>. Everything outside them is refused.</span></li>
+      <li><strong>Read-only by default</strong><span>Hosted jobs run <code>read-only</code> by default. It is also the default ceiling. Grok and Copilot keep their own CLI defaults in the two lower modes.</span></li>
+      <li><strong>No surprises from old messages</strong><span>Messages already in the project when dint first connects are not run. By default, dint rejects jobs that are already more than 15 minutes old when it sees them.</span></li>
+      <li><strong>A kill switch</strong><span><code>dint stop</code> cancels running turns and refuses new jobs until <code>dint resume</code>.</span></li>
+    </ul>
+    <div class="code-card">
+      <div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> ~/.dint/.env · example values</div>
+<pre tabindex="0"><span class="c-k">DINT_INTAKE_URL</span>=https://codicent.com
+<span class="c-k">DINT_INTAKE_PROJECT</span>=lantern-jobs
+<span class="c-k">DINT_INTAKE_TOKEN</span>=<span class="c-c">&lt;API token for that project&gt;</span>
+<span class="c-k">DINT_JOB_SENDERS</span>=mira
+<span class="c-k">DINT_JOB_ROOTS</span>=/work
+
+<span class="c-c"># optional, raise only when you mean it</span>
+<span class="c-c"># DINT_JOB_POLICY=read-only</span>
+<span class="c-c"># DINT_JOB_MAX_POLICY=workspace-write</span></pre>
+    </div>
+  </div>
+  <div class="links">
+    <a href="https://github.com/izaxon/dint#jobs-from-somewhere-else-codicent-intake">Intake setup in the README</a>
+    <a href="https://github.com/izaxon/dint#who-may-run-what">Who may run what</a>
+  </div>
+</section>
+
+<section id="install" class="wrap" aria-labelledby="install-h">
   <div class="eyebrow">Get started</div>
-  <h2>Logbook plus one engine CLI.</h2>
+  <h2 id="install-h">Logbook, dint, and one engine CLI.</h2>
+  <p class="lead">Python 3.11+, <a href="https://pipx.pypa.io/">pipx</a>, <a href="https://logbook.codicent.ai">logbook-server</a> and at least one engine CLI on PATH.</p>
   <div class="code-card">
-    <div class="code-head"><span class="dots"><i></i><i></i><i></i></span> install</div>
-    <pre><span class="c-c"># once: logbook-server + pipx</span>
+    <div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> install</div>
+<pre tabindex="0"><span class="c-c"># once: logbook-server</span>
 <span class="c-k">curl</span> -fsSL https://logbook.codicent.ai/install.sh <span class="c-k">|</span> bash
 <span class="c-c"># Windows: iwr https://logbook.codicent.ai/install.ps1 | iex</span>
 <span class="c-k">pipx</span> install dint-cli
 
-<span class="c-c"># in any folder</span>
-<span class="c-w">dint</span>                          <span class="c-c"># chat  —  /help /engine /job /chats</span>
-<span class="c-w">dint</span> job grok <span class="c-s">"Summarize this repo"</span></pre>
+<span class="c-c"># chat in the current folder (starts logbook and dint serve)</span>
+<span class="c-w">dint</span>
+<span class="c-c"># check Logbook, serve, engines and the intake policy</span>
+<span class="c-w">dint</span> status</pre>
   </div>
-  <p class="lead" style="margin-top:22px"><code>dint</code> starts logbook-server and a background <code>dint serve</code> if they are not running. One logbook covers every folder (chats store <code>cwd</code>). If port 5100 is another logbook, dint picks the next free port. Needs <a href="https://logbook.codicent.ai">logbook-server</a> and one engine CLI on PATH. Full commands are in the <a href="https://github.com/izaxon/dint#readme">README</a>.</p>
+  <p class="lead" style="margin-top:22px">Then add the intake settings above and restart <code>dint serve</code>. <code>dint</code> also works on its own as a local chat over the same engines.</p>
+  <div class="links">
+    <a href="https://github.com/izaxon/dint#install">Install guide</a>
+    <a href="https://github.com/izaxon/dint#jobs-from-somewhere-else-codicent-intake">Intake setup</a>
+    <a href="https://github.com/izaxon/dint#readme">README</a>
+    <a href="https://github.com/izaxon/dint/tree/master/src/dint">Source</a>
+  </div>
 </section>
+</main>
 
 <footer>
   <span>dint · MIT · <a href="https://github.com/izaxon/dint">izaxon/dint</a></span>
-  <span>Ledger: <a href="https://logbook.codicent.ai">Codicent Logbook</a></span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/izaxon/dint/tree/master/src/dint">Source</a>
+    <a href="https://github.com/izaxon/dint#jobs-from-somewhere-else-codicent-intake">Intake setup</a>
+    <a href="https://logbook.codicent.ai">Codicent Logbook</a>
+  </nav>
 </footer>
 </body>
 </html>
