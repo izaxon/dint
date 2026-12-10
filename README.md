@@ -95,6 +95,20 @@ or `@test #job #grok Summarize this repo` (needs `DINT_JOB_CWD`, since it names 
 
 Serve only runs webhooks signed with `LOGBOOK_WEBHOOK_SECRET` (generated on first run). It reads the job back from Logbook by message id and never trusts a body sent in the request, and it turns away browser requests (an `Origin` header, a non-JSON body, or a foreign `Host`). After upgrading from 0.1.x, stop the old `dint serve`; `dint` warns while it is still running.
 
+A job with a chat id continues that chat, in the same engine session, folder and access mode:
+
+```
+@test #job {"chatId":"3f9c2a71b0de","prompt":"And the tests?"}
+```
+
+```bash
+dint job grok --chat 3f9c "And the tests?"
+dint show 3f9c        # status: idle | working | done | error
+dint cancel 3f9c      # stops the turn, also when dint serve is running it
+```
+
+A chat runs one turn at a time; a job for a chat that is still working is rejected. `@test #cancel {"chatId":"…"}` in Logbook does what `dint cancel` does.
+
 ### Who may run what
 
 A `#job` is a prompt that an engine runs on this machine, so `dint serve` checks each one first. A refused job gets a `#job-rejected` reply with the reason; a job that runs gets `#job-run` with sender and access mode.

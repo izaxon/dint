@@ -68,20 +68,27 @@ class JobPolicy:
             max_policy=ceiling or ("read-only" if remote else "full-access"),
         )
 
-    def check(self, job: dict[str, str], *, sender: str = "", project: str = "") -> Decision:
-        if stopped():
-            return Decision(False, "jobs are stopped on this machine (dint resume)")
+    def refuses(self, *, sender: str = "", project: str = "") -> str:
+        """Why this sender may not command this machine at all; empty when they may."""
         if self.senders is None:
             if self.remote:
-                return Decision(False, "DINT_JOB_SENDERS is not set; a remote Logbook needs a sender allowlist")
+                return "DINT_JOB_SENDERS is not set; a remote Logbook needs a sender allowlist"
         elif sender.strip().lower() not in self.senders:
-            return Decision(False, f"sender {sender or '(unknown)'} is not in DINT_JOB_SENDERS")
+            return f"sender {sender or '(unknown)'} is not in DINT_JOB_SENDERS"
         project = project.strip().lstrip("@").lower()
         if project:
             if project not in self.projects:
-                return Decision(False, f"project {project} is not in DINT_JOB_PROJECTS")
+                return f"project {project} is not in DINT_JOB_PROJECTS"
         elif self.remote:
-            return Decision(False, "job names no project")
+            return "message names no project"
+        return ""
+
+    def check(self, job: dict[str, str], *, sender: str = "", project: str = "") -> Decision:
+        if stopped():
+            return Decision(False, "jobs are stopped on this machine (dint resume)")
+        refusal = self.refuses(sender=sender, project=project)
+        if refusal:
+            return Decision(False, refusal)
 
         cwd = (job.get("cwd") or "").strip() or self.default_cwd
         if not cwd:
