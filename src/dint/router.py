@@ -32,7 +32,7 @@ class Router:
         self._chats[chat.chat_id] = chat
         return chat.chat_id
 
-    def send(self, chat_id: str, prompt: str) -> Iterator[Event]:
+    def send(self, chat_id: str, prompt: str, *, timeout: float | None = None) -> Iterator[Event]:
         if chat_id in self._active:
             raise RuntimeError(f"chat {chat_id} already has a running turn")
         chat = self._load(chat_id)
@@ -40,12 +40,14 @@ class Router:
         self.store.post(chat, "user", prompt)
         self._active[chat_id] = engine
         assistant: list[str] = []
-        error: str | None = None
+        errors: list[str] = []
         completed = False
         saw_session = bool(chat.external_session_id)
         try:
             # Only chats with an access mode pass it on, so engines without one still work.
-            mode = {"policy": chat.policy} if chat.policy else {}
+            mode: dict = {"policy": chat.policy} if chat.policy else {}
+            if timeout:
+                mode["timeout"] = timeout
             for event in engine.send(
                 prompt, cwd=chat.cwd, session_id=chat.external_session_id, **mode
             ):
@@ -60,7 +62,9 @@ class Router:
                 elif event.type == "tool":
                     self.store.post(chat, "tool", event.text or event.tool or "tool")
                 elif event.type == "error":
-                    error = event.text or "error"
+                    text = event.text or "error"
+                    if text not in errors:
+                        errors.append(text)
                 yield event
             completed = True
         finally:
@@ -68,11 +72,11 @@ class Router:
             text = "".join(assistant).strip()
             if text:
                 self.store.post(chat, "bot", text)
-            if not error and not text:
+            if not errors and not text:
                 # Every turn ends in a bot or error row, so readers can tell it is over.
-                error = "no reply" if completed else "interrupted"
-            if error:
-                self.store.post(chat, "error", error)
+                errors.append("no reply" if completed else "interrupted")
+            if errors:
+                self.store.post(chat, "error", "\n".join(errors))
 
     def cancel(self, chat_id: str) -> None:
         engine = self._active.get(chat_id)
