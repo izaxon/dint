@@ -91,6 +91,23 @@ class Router:
             engine.cancel()
         return len(engines)
 
+    def status(self, chat_id: str) -> str:
+        """idle, working, done or error, read from the chat's rows alone.
+
+        Every turn ends in a bot or error row, so a user row with nothing after it
+        is a turn still running (or one whose process died before it could say so).
+        """
+        state = "idle"
+        for turn in self.list_turns(chat_id):
+            role = turn.get("role")
+            if role == "user":
+                state = "working"
+            elif role == "bot" and state != "error":
+                state = "done"
+            elif role == "error":
+                state = "error"
+        return state
+
     def list_turns(self, chat_id: str) -> list[dict]:
         return self.store.list_turns(chat_id)
 

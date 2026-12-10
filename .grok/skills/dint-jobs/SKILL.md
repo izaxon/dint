@@ -36,6 +36,28 @@ Plain text after the tags is also valid: `@test #job #claude Summarize this repo
 
 Do not post `#job-run`. That is the serve ack. Do not tag `#job` on chat turns.
 
+## Continue a chat
+
+Post a `#job` with the chat's id instead of a folder. Engine, folder and access mode come from the chat; naming a different one is refused.
+
+```
+@<LOGBOOK_PROJECT> #job {"chatId":"<chatId>","prompt":"<next message>"}
+```
+
+The reply is a `#job-run` with the same `chatId`. A chat runs one turn at a time: a job for a chat that is still working is rejected (`already has a running turn`), so wait for the turn to end first. A Codex chat that has an access mode cannot be continued; start a new chat.
+
+## Status and stop
+
+Status is read from the chat's rows (`#chat-<chatId>`), in order: no turns = `idle`; a `user` row with nothing after it = `working`; then `bot` = `done`, `error` = `error`.
+
+To stop a running turn:
+
+```
+@<LOGBOOK_PROJECT> #cancel {"chatId":"<chatId>"}
+```
+
+Serve replies with `#cancel-run` (`"status":"cancelling"` or `"not-running"`), and the turn ends in an `error` row with the text `cancelled`.
+
 ## Wait for the chat
 
 Poll `get_messages` with search `#job-run` (or `#job-run` plus `#chat-` if available). Find the row whose JSON has `"jobId":"<id from post_message>"` or whose `parentId` is that id. Read `chatId`.
@@ -54,4 +76,4 @@ Every turn ends in a `bot` or an `error` row (`no reply`, `interrupted`, or the 
 
 ## Limits (v0)
 
-One `#job` is one new chat and one turn. There is no `chatId` resume on a job yet. Bot text is written when the engine finishes, not streamed into Logbook.
+Bot text is written when the engine finishes, not streamed into Logbook. A turn whose process died leaves the chat at `working`; nothing marks it failed yet.

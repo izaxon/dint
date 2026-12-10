@@ -14,7 +14,9 @@ from dint.jobs import (
     _handler,
     _watch_stop,
     handle_event,
+    parse_cancel,
     parse_job,
+    post_cancel,
     post_job,
     wait_for_job_chat,
 )
@@ -232,7 +234,7 @@ def _deliver(router: Router, job_id: str, policy: JobPolicy | None = None) -> st
 
 
 def _rejections(ledger: MemoryLogbook) -> list[dict]:
-    return [json.loads(m["content"].split(" ", 3)[3]) for m in ledger.posted if "#job-rejected" in m["content"]]
+    return [json.loads(m["content"][m["content"].index("{") :]) for m in ledger.posted if "#job-rejected" in m["content"]]
 
 
 def test_parse_job_does_not_invent_a_cwd() -> None:
@@ -396,6 +398,173 @@ def test_kill_switch_cancels_running_turns(tmp_path) -> None:
             break
         threading.Event().wait(0.02)
     assert router.list_turns(chat_id)[-1]["role"] == "error"
+
+
+def _continue(chat_id: str, prompt: str = "more", **extra: str) -> str:
+    return "@test #job " + json.dumps({"chatId": chat_id, "prompt": prompt, **extra})
+
+
+def test_two_jobs_with_the_same_chat_id_share_the_engine_session(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    engine.batches = [
+        [Event(type="session", session_id="ses-1"), Event(type="text", text="one"), Event(type="done")],
+        [Event(type="text", text="two"), Event(type="done")],
+    ]
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path, "first"))["id"])
+    again = ledger.post_message(_continue(chat_id, "second"))["id"]
+    assert _deliver(router, again) == chat_id
+    assert [c["session_id"] for c in engine.calls] == [None, "ses-1"]
+    assert [(t["role"], t["text"]) for t in router.list_turns(chat_id)] == [
+        ("user", "first"),
+        ("bot", "one"),
+        ("user", "second"),
+        ("bot", "two"),
+    ]
+    assert wait_for_job_chat(router, again, timeout=1) == chat_id
+    assert router.status(chat_id) == "done"
+
+
+def test_continue_job_is_checked_like_any_other(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path, policy="read-only"))["id"])
+    reasons = []
+    for content in (
+        _continue("nope"),
+        _continue(chat_id, engine="claude"),
+        _continue(chat_id, policy="full-access"),
+        _continue(chat_id, cwd=str(tmp_path / "elsewhere")),
+    ):
+        assert _deliver(router, ledger.post_message(content)["id"]) is None
+        reasons.append(_rejections(ledger)[-1]["reason"])
+    assert "unknown chat" in reasons[0]
+    assert "runs grok, not claude" in reasons[1]
+    assert "keeps the access mode" in reasons[2]
+    assert "runs in" in reasons[3]
+    assert len(engine.calls) == 1
+
+    monkeypatch.setenv("DINT_JOB_SENDERS", "johan")
+    assert _deliver(router, _post_as(ledger, "session-bot", _continue(chat_id))) is None
+    assert "DINT_JOB_SENDERS" in _rejections(ledger)[-1]["reason"]
+    assert len(engine.calls) == 1
+
+
+def test_chat_without_access_mode_cannot_be_continued_where_one_is_required(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    monkeypatch.setenv("DINT_JOB_MAX_POLICY", "workspace-write")
+    assert _deliver(router, ledger.post_message(_continue(chat_id))["id"]) is None
+    assert "has no access mode" in _rejections(ledger)[-1]["reason"]
+
+
+def test_codex_chat_with_access_mode_is_not_resumed(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router("codex")
+    chat_id = _deliver(router, ledger.post_message(_job("codex", tmp_path, policy="read-only"))["id"])
+    assert _deliver(router, ledger.post_message(_continue(chat_id))["id"]) is None
+    assert "codex cannot keep an access mode" in _rejections(ledger)[-1]["reason"]
+    assert len(engine.calls) == 1
+
+
+class _Blocking(FakeEngine):
+    """A turn that runs until it is cancelled."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, [])
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def send(self, prompt, *, cwd, session_id, **mode):
+        self.calls.append({"prompt": prompt})
+        self.started.set()
+        self.release.wait(5)
+        yield Event(type="error", text="cancelled")
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self.release.set()
+
+
+def _wait_for_end(router: Router, chat_id: str) -> None:
+    for _ in range(200):
+        if router.status(chat_id) in {"done", "error"}:
+            return
+        threading.Event().wait(0.02)
+
+
+def test_send_to_a_busy_chat_is_rejected_without_a_second_run(tmp_path) -> None:
+    engine = _Blocking("grok")
+    ledger = MemoryLogbook()
+    router = Router(store=ChatLog(ledger, project="test"), engines={"grok": engine})
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert chat_id and engine.started.wait(5)
+    assert router.status(chat_id) == "working"
+    assert _deliver(router, ledger.post_message(_continue(chat_id))["id"]) is None
+    assert "already has a running turn" in _rejections(ledger)[-1]["reason"]
+    assert len(engine.calls) == 1
+    engine.cancel()
+    _wait_for_end(router, chat_id)
+
+
+def test_cancel_message_stops_the_running_turn(tmp_path) -> None:
+    engine = _Blocking("grok")
+    ledger = MemoryLogbook()
+    router = Router(store=ChatLog(ledger, project="test"), engines={"grok": engine})
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert chat_id and engine.started.wait(5)
+
+    cancel_id = post_cancel(router, chat_id)
+    assert handle_event({"data": {"messageId": cancel_id, "tags": ["cancel"]}}, router) is None
+    assert engine.cancelled
+    _wait_for_end(router, chat_id)
+    assert router.list_turns(chat_id)[-1] == {**router.list_turns(chat_id)[-1], "role": "error", "text": "cancelled"}
+    assert router.status(chat_id) == "error"
+    reply = next(m for m in ledger.posted if "#cancel-run" in m["content"])
+    assert reply["parentId"] == cancel_id and '"status":"cancelling"' in reply["content"]
+
+    # Delivered again, or for a chat with nothing running: no second cancel, no error.
+    assert handle_event({"data": {"messageId": cancel_id, "tags": ["cancel"]}}, router) is None
+    assert sum("#cancel-run" in m["content"] for m in ledger.posted) == 1
+    idle = post_cancel(router, chat_id)
+    handle_event({"data": {"messageId": idle}}, router)
+    assert '"status":"not-running"' in ledger.posted[-1]["content"]
+
+
+def test_cancel_from_an_unlisted_sender_is_refused(monkeypatch, tmp_path) -> None:
+    engine = _Blocking("grok")
+    ledger = MemoryLogbook()
+    router = Router(store=ChatLog(ledger, project="test"), engines={"grok": engine})
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert chat_id and engine.started.wait(5)
+    monkeypatch.setenv("DINT_JOB_SENDERS", "johan")
+    cancel_id = _post_as(ledger, "session-bot", f"@test #cancel {chat_id}")
+    handle_event({"data": {"messageId": cancel_id}}, router)
+    assert not engine.cancelled
+    assert "DINT_JOB_SENDERS" in _rejections(ledger)[-1]["reason"]
+    engine.cancel()
+    _wait_for_end(router, chat_id)
+
+
+def test_parse_cancel() -> None:
+    assert parse_cancel('@test #cancel {"chatId":"abc123"}') == "abc123"
+    assert parse_cancel("@test #cancel abc123", ["cancel"]) == "abc123"
+    assert parse_cancel("@test #cancel") is None
+    assert parse_cancel("@test #cancel-run #chat-abc {}") is None
+    assert parse_cancel("@test #job #cancel abc") is None
+
+
+def test_status_is_readable_from_logbook_alone(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    engine.batches = [[Event(type="text", text="ok"), Event(type="done")], [Event(type="error", text="boom")]]
+    idle = router.start_chat("grok", str(tmp_path))
+    assert router.status(idle) == "idle"
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    reader = Router(store=ChatLog(ledger, project="test"), engines={})
+    assert reader.status(chat_id) == "done"
+    _deliver(router, ledger.post_message(_continue(chat_id))["id"])
+    assert reader.status(chat_id) == "error"
 
 
 SECRET = "test-secret"

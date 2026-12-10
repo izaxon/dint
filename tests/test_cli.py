@@ -169,7 +169,7 @@ def test_repl_job(monkeypatch, capsys, tmp_path) -> None:
         engines={"grok": FakeEngine("grok", [])},
     )
     monkeypatch.setattr("dint.cli.Router", lambda: router)
-    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, policy="": "job-1")
+    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, **kw: "job-1")
     monkeypatch.setattr("dint.jobs.wait_for_job_chat", lambda router, job_id, timeout=20: "chatjob")
     lines = iter(["/job Summarize this repo", "/quit"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(lines))
@@ -306,7 +306,7 @@ def test_follow_chat_times_out(capsys) -> None:
 
 def test_job_wait_follows_the_chat(monkeypatch, capsys) -> None:
     _cli_router(monkeypatch, FakeEngine("grok", []))
-    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, policy="": "job-1")
+    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, **kw: "job-1")
     monkeypatch.setattr("dint.jobs.wait_for_job_chat", lambda router, job_id, timeout=20: "chatjob")
     followed: list[tuple[str, float]] = []
 
@@ -329,7 +329,7 @@ def test_job_reports_a_rejection(monkeypatch, capsys) -> None:
         raise JobRejected("cwd is outside DINT_JOB_ROOTS: /x")
 
     _cli_router(monkeypatch, FakeEngine("grok", []))
-    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, policy="": "job-1")
+    monkeypatch.setattr("dint.jobs.post_job", lambda router, engine, prompt, cwd, **kw: "job-1")
     monkeypatch.setattr("dint.jobs.wait_for_job_chat", refuse)
     assert main(["job", "grok", "do", "it"]) == 1
     assert "job rejected: cwd is outside DINT_JOB_ROOTS" in capsys.readouterr().err
@@ -341,6 +341,21 @@ def test_stop_and_resume_toggle_the_kill_switch(capsys) -> None:
     assert main(["stop"]) == 0 and stopped()
     assert main(["resume"]) == 0 and not stopped()
     assert "jobs resumed" in capsys.readouterr().out
+
+
+def test_job_chat_option_continues_a_chat(monkeypatch, capsys) -> None:
+    router = _cli_router(monkeypatch, FakeEngine("grok", []))
+    posted: list[dict] = []
+
+    def fake_post(router, engine, prompt, cwd, **kw):
+        posted.append({"engine": engine, "prompt": prompt, **kw})
+        return "job-2"
+
+    monkeypatch.setattr("dint.jobs.post_job", fake_post)
+    monkeypatch.setattr("dint.jobs.wait_for_job_chat", lambda router, job_id, timeout=20: "abc123")
+    monkeypatch.setattr("dint.cli.resolve_chat", lambda router, ref: "abc123")
+    assert main(["job", "grok", "--chat", "abc", "and", "then?"]) == 0
+    assert posted == [{"engine": "grok", "prompt": "and then?", "policy": "", "chat_id": "abc123"}]
 
 
 def test_read_prompt_joins_pasted_lines() -> None:

@@ -24,6 +24,8 @@ from dint.runtime import webhook_secret
 JOB_TAG = "job"
 ACK_TAG = "job-run"
 REJECT_TAG = "job-rejected"
+CANCEL_TAG = "cancel"
+CANCEL_ACK_TAG = "cancel-run"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_BODY = 1_000_000
 _job_lock = threading.Lock()
@@ -33,7 +35,10 @@ class JobRejected(RuntimeError):
     """dint serve refused the job; the message is its reason."""
 
 
-def post_job(router: Router, engine: str, prompt: str, cwd: str = ".", *, policy: str = "") -> str:
+def post_job(
+    router: Router, engine: str, prompt: str, cwd: str = ".", *, policy: str = "", chat_id: str = ""
+) -> str:
+    """Post a #job. With chat_id it continues that chat instead of starting one."""
     engine = engine.strip().lower()
     if engine not in ENGINES:
         raise ValueError(f"unknown engine: {engine}")
@@ -49,6 +54,9 @@ def post_job(router: Router, engine: str, prompt: str, cwd: str = ".", *, policy
         if policy not in POLICIES:
             raise ValueError(f"unknown policy: {policy}")
         job["policy"] = policy
+    if chat_id:
+        # The chat already has its folder and access mode.
+        job = {"engine": engine, "chatId": chat_id, "prompt": prompt}
     content = format_content(router.store.project, [JOB_TAG, engine], job)
     result = router.store.logbook.post_message(content)
     return str(result.get("id") or result.get("Id") or "")
@@ -78,6 +86,34 @@ def _chat_id_for_job(router: Router, job_id: str) -> str | None:
     return None
 
 
+def post_cancel(router: Router, chat_id: str) -> str:
+    """Ask whichever dint serve is running this chat's turn to stop it."""
+    content = format_content(router.store.project, [CANCEL_TAG], {"chatId": chat_id})
+    result = router.store.logbook.post_message(content)
+    return str(result.get("id") or result.get("Id") or "")
+
+
+def parse_cancel(content: str, tags: list[str] | None = None) -> str | None:
+    """The chat id a #cancel message names, from its JSON or as its only word."""
+    names = {_norm_tag(t) for t in (tags or [])}
+    if not names:
+        names = {part[1:].lower() for part in content.split() if part.startswith("#")}
+    if CANCEL_TAG not in names or names & {JOB_TAG, ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG}:
+        return None
+    payload = extract_json(content) or {}
+    chat_id = str(payload.get("chatId") or "").strip() or _strip_meta(content).strip()
+    return chat_id if chat_id and " " not in chat_id else None
+
+
+def _reply_for(router: Router, message_id: str, tag: str) -> dict[str, Any] | None:
+    for item in router.store.logbook.get_messages(f"#{tag}", length=50):
+        parent = str(item.get("parentId") or item.get("ParentId") or "")
+        rec = extract_json(str(item.get("content") or item.get("Content") or "")) or {}
+        if rec.get("jobId") == message_id or parent == message_id:
+            return rec
+    return None
+
+
 def _rejection_for_job(router: Router, job_id: str) -> str | None:
     for item in router.store.logbook.get_messages(f"#{REJECT_TAG}", length=50):
         parent = str(item.get("parentId") or item.get("ParentId") or "")
@@ -90,12 +126,13 @@ def _rejection_for_job(router: Router, job_id: str) -> str | None:
 def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | None:
     """engine, prompt, cwd and policy as the message states them; cwd and policy may be empty.
 
+    A job with chatId continues that chat and may leave the engine out.
     Whether the job may run, and where, is decided by JobPolicy.check.
     """
     names = {_norm_tag(t) for t in (tags or [])}
     if not names:
         names = {part[1:].lower() for part in content.split() if part.startswith("#")}
-    if JOB_TAG not in names or names & {ACK_TAG, REJECT_TAG}:
+    if JOB_TAG not in names or names & {ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG}:
         return None
     payload = extract_json(content) or {}
     engine = str(payload.get("engine") or "").strip().lower()
@@ -104,9 +141,11 @@ def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | N
     prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     if not prompt:
         prompt = _strip_meta(content).strip()
-    if engine not in ENGINES or not prompt:
+    chat_id = str(payload.get("chatId") or "").strip()
+    if not prompt or (engine not in ENGINES and not (chat_id and not engine)):
         return None
     return {
+        "chatId": chat_id,
         "engine": engine,
         "cwd": str(payload.get("cwd") or "").strip(),
         "prompt": prompt,
@@ -134,7 +173,7 @@ def handle_event(
     if not message_id:
         return None
     hinted = _as_tags(_pick(data, "tags"))
-    if hinted and JOB_TAG not in {_norm_tag(t) for t in hinted}:
+    if hinted and not {JOB_TAG, CANCEL_TAG} & {_norm_tag(t) for t in hinted}:
         return None
     row = _fetch_message(router, message_id)
     if row is None:
@@ -142,6 +181,10 @@ def handle_event(
         return None
     content = str(row.get("content") or row.get("Content") or "")
     tags = _as_tags(row.get("tags") or row.get("Tags"))
+    policy = policy or JobPolicy.from_env(router.store.project)
+    cancel_chat = parse_cancel(content, tags)
+    if cancel_chat:
+        return _handle_cancel(router, policy, message_id, cancel_chat, row, content)
     job = parse_job(content, tags)
     if job is None:
         return None
@@ -160,15 +203,35 @@ def handle_event(
             return None
         started.add(message_id)
     sender = _sender(row)
-    decision = (policy or JobPolicy.from_env(router.store.project)).check(
-        job, sender=sender, project=project_of(content)
-    )
+
+    def refuse(reason: str) -> None:
+        _reject(router, message_id, reason, sender, job)
+        print(f"job {message_id} rejected: {reason}", file=sys.stderr, flush=True)
+
+    chat_id = job["chatId"]
+    if chat_id:
+        job, reason = _continued(router, job)
+        if reason:
+            refuse(reason)
+            return None
+    decision = policy.check(job, sender=sender, project=project_of(content))
     if not decision.ok:
-        _reject(router, message_id, decision.reason, sender, job)
-        print(f"job {message_id} rejected: {decision.reason}", file=sys.stderr, flush=True)
+        refuse(decision.reason)
         return None
-    job = {**job, "cwd": decision.cwd, "policy": decision.policy or ""}
-    chat_id = router.start_chat(job["engine"], job["cwd"], policy=decision.policy)
+    if chat_id:
+        if decision.policy and decision.policy != job["policy"]:
+            # The chat predates access modes; it would run with the engine's own defaults.
+            refuse(f"chat {chat_id} has no access mode and this machine requires {decision.policy}")
+            return None
+        with _job_lock:
+            if chat_id in router._active or chat_id in _busy(router):
+                refuse(f"chat {chat_id} already has a running turn")
+                return None
+            _busy(router).add(chat_id)
+    else:
+        job = {**job, "cwd": decision.cwd, "policy": decision.policy or ""}
+        chat_id = router.start_chat(job["engine"], job["cwd"], policy=decision.policy)
+        _busy(router).add(chat_id)
     _ack(router, message_id, chat_id, job, sender)
     print(
         f"job {message_id} -> chat {chat_id} sender={sender or '-'} "
@@ -182,6 +245,62 @@ def handle_event(
         name=f"dint-job-{chat_id}",
     ).start()
     return chat_id
+
+
+def _busy(router: Router) -> set[str]:
+    """Chats with a job turn accepted but not finished; closes the gap before Router.send starts."""
+    busy = getattr(router, "_job_chats", None)
+    if busy is None:
+        busy = set()
+        router._job_chats = busy
+    return busy
+
+
+def _continued(router: Router, job: dict[str, str]) -> tuple[dict[str, str], str]:
+    """A job that continues a chat takes engine, folder and access mode from the chat."""
+    chat_id = job["chatId"]
+    try:
+        chat = router.get_chat(chat_id)
+    except KeyError:
+        return job, f"unknown chat {chat_id}"
+    if job["engine"] and job["engine"] != chat.engine:
+        return job, f"chat {chat_id} runs {chat.engine}, not {job['engine']}"
+    if job["cwd"] and os.path.realpath(job["cwd"]) != os.path.realpath(chat.cwd):
+        return job, f"chat {chat_id} runs in {chat.cwd}"
+    if job["policy"] and job["policy"] != (chat.policy or ""):
+        return job, f"chat {chat_id} keeps the access mode it was started with ({chat.policy or 'none'})"
+    if chat.engine == "codex" and chat.policy:
+        return job, "codex cannot keep an access mode on a resumed turn; start a new chat"
+    return {**job, "engine": chat.engine, "cwd": chat.cwd, "policy": chat.policy or ""}, ""
+
+
+def _handle_cancel(
+    router: Router, policy: JobPolicy, message_id: str, chat_id: str, row: dict[str, Any], content: str
+) -> None:
+    with _job_lock:
+        if _reply_for(router, message_id, CANCEL_ACK_TAG) or _rejection_for_job(router, message_id):
+            return None
+    sender = _sender(row)
+    refusal = policy.refuses(sender=sender, project=project_of(content))
+    if refusal:
+        _reject(router, message_id, refusal, sender, {"engine": "", "cwd": ""})
+        print(f"cancel {message_id} rejected: {refusal}", file=sys.stderr, flush=True)
+        return None
+    running = chat_id in router._active
+    if running:
+        router.cancel(chat_id)
+    status = "cancelling" if running else "not-running"
+    reply = format_content(
+        router.store.project,
+        [CANCEL_ACK_TAG, f"chat-{chat_id}"],
+        {"jobId": message_id, "chatId": chat_id, "status": status, "sender": sender},
+    )
+    try:
+        router.store.logbook.post_message(reply, parent_id=message_id)
+    except Exception as e:
+        print(f"cancel reply not logged: {e}", file=sys.stderr, flush=True)
+    print(f"cancel {message_id} chat {chat_id} {status} sender={sender or '-'}", flush=True)
+    return None
 
 
 def serve(host: str = "127.0.0.1", port: int = 8787, *, register: bool = True) -> None:
@@ -336,12 +455,14 @@ def _run_send(router: Router, chat_id: str, prompt: str, timeout: float | None =
             print(f"job chat {chat_id} done (no bot text, chunks={n_text})", flush=True)
     except Exception as e:
         print(f"job chat {chat_id} failed: {e}", file=sys.stderr, flush=True)
+    finally:
+        _busy(router).discard(chat_id)
 
 
 def _reject(router: Router, job_id: str, reason: str, sender: str, job: dict[str, str]) -> None:
     content = format_content(
         router.store.project,
-        [REJECT_TAG, job["engine"]],
+        [REJECT_TAG, job["engine"]] if job["engine"] else [REJECT_TAG],
         {
             "jobId": job_id,
             "status": "rejected",

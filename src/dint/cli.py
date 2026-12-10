@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("chat_id", help=CHAT_REF_HELP)
     s.add_argument("prompt", nargs="+")
 
-    s = sub.add_parser("cancel", help="cancel a turn running in this process")
+    s = sub.add_parser("cancel", help="cancel a chat's running turn, here or in dint serve")
     s.add_argument("chat_id", help=CHAT_REF_HELP)
 
     s = sub.add_parser("list", help="turns in a chat (one line each unless --full)")
@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("args", nargs="+", help="optional cwd, then prompt")
     s.add_argument("--wait", action="store_true", help="follow the job and print its reply")
     s.add_argument("--policy", choices=POLICIES, default="", help="access mode to ask dint serve for")
+    s.add_argument("--chat", default="", metavar="CHAT", help="continue this chat instead of starting one")
     s.add_argument(
         "--timeout", type=float, default=0, metavar="SECONDS", help="with --wait: give up after this long"
     )
@@ -144,8 +145,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "job":
             from dint.jobs import JobRejected, post_job, wait_for_job_chat
 
-            cwd, prompt = _job_cwd_prompt(args.args)
-            job_id = post_job(router, args.engine, prompt, cwd, policy=args.policy)
+            if args.chat:
+                cwd, prompt = ".", " ".join(args.args)
+                continued = resolve_chat(router, args.chat)
+            else:
+                cwd, prompt = _job_cwd_prompt(args.args)
+                continued = ""
+            job_id = post_job(router, args.engine, prompt, cwd, policy=args.policy, chat_id=continued)
             print(f"job\t{job_id}", file=sys.stderr if args.wait else sys.stdout)
             try:
                 chat_id = wait_for_job_chat(router, job_id)
@@ -165,7 +171,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "send":
             return _send(router, chat_id, " ".join(args.prompt))
         if args.cmd == "cancel":
+            from dint.jobs import post_cancel
+
             router.cancel(chat_id)
+            # A turn started by a job runs inside dint serve; it stops it when it reads this.
+            print(f"cancel\t{post_cancel(router, chat_id)}")
             return 0
         if args.cmd == "list":
             _print_turns(router.list_turns(chat_id), full=args.full, as_json=args.json)
@@ -179,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
                 "engine": chat.engine,
                 "cwd": chat.cwd,
                 "externalSessionId": chat.external_session_id,
+                "policy": chat.policy,
+                "status": router.status(chat_id),
             })
             return 0
     except (KeyError, NotImplementedError, RuntimeError, ValueError) as e:
