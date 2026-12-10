@@ -130,3 +130,25 @@ def test_copilot_followup_uses_session() -> None:
     list(router.send(chat_id, "more"))
     assert engine.calls[0]["session_id"] is None
     assert engine.calls[1]["session_id"] == "cp-1"
+
+
+def test_changed_session_id_is_stored_and_used_after_restart() -> None:
+    engine = FakeEngine(
+        "claude",
+        [
+            [Event(type="session", session_id="ses-1"), Event(type="text", text="a"), Event(type="done")],
+            # The engine starts a new session mid-chat and the turn then dies without a reply.
+            [Event(type="session", session_id="ses-2")],
+        ],
+    )
+    router, ledger = _router(engine)
+    chat_id = router.start_chat("claude", cwd=".")
+    list(router.send(chat_id, "one"))
+    list(router.send(chat_id, "two"))
+    sessions = [m for m in ledger.posted if '"role":"session"' in m["content"]]
+    assert [("ses-1" in m["content"], "ses-2" in m["content"]) for m in sessions] == [(True, False), (False, True)]
+
+    engine2 = FakeEngine("claude", [[Event(type="text", text="b"), Event(type="done")]])
+    router2 = Router(store=ChatLog(ledger, project="dint"), engines={"claude": engine2})
+    list(router2.send(chat_id, "three"))
+    assert engine2.calls[0]["session_id"] == "ses-2"
