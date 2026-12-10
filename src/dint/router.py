@@ -23,11 +23,11 @@ class Router:
         self._chats: dict[str, Chat] = {}
         self._active: dict[str, Engine] = {}
 
-    def start_chat(self, engine: str, cwd: str) -> str:
+    def start_chat(self, engine: str, cwd: str, *, policy: str | None = None) -> str:
         engine = engine.strip().lower()
         if engine not in ENGINES:
             raise ValueError(f"unknown engine: {engine}")
-        chat = Chat(uuid.uuid4().hex[:12], engine, cwd)
+        chat = Chat(uuid.uuid4().hex[:12], engine, cwd, policy=policy)
         self.store.post(chat, "header")
         self._chats[chat.chat_id] = chat
         return chat.chat_id
@@ -43,7 +43,11 @@ class Router:
         error: str | None = None
         completed = False
         try:
-            for event in engine.send(prompt, cwd=chat.cwd, session_id=chat.external_session_id):
+            # Only chats with an access mode pass it on, so engines without one still work.
+            mode = {"policy": chat.policy} if chat.policy else {}
+            for event in engine.send(
+                prompt, cwd=chat.cwd, session_id=chat.external_session_id, **mode
+            ):
                 if event.session_id and event.session_id != chat.external_session_id:
                     chat.external_session_id = event.session_id
                     self._chats[chat_id] = chat
@@ -75,6 +79,13 @@ class Router:
             engine.cancel()
         else:
             self._load(chat_id)
+
+    def cancel_all(self) -> int:
+        """Stop every turn running in this process. Returns how many were told to stop."""
+        engines = list(self._active.values())
+        for engine in engines:
+            engine.cancel()
+        return len(engines)
 
     def list_turns(self, chat_id: str) -> list[dict]:
         return self.store.list_turns(chat_id)

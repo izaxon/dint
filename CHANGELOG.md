@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- **Job policy.** `dint serve` checks every `#job` before it starts an engine, and answers a refused job with a `#job-rejected` reply that carries the reason and the sender. `#job-run` now records sender and access mode too.
+  - `DINT_JOB_ROOTS` limits the folders jobs may run in. A job's `cwd` must be an absolute path to an existing folder.
+  - `DINT_JOB_SENDERS` and `DINT_JOB_PROJECTS` limit who may post jobs and to which project.
+  - A job can ask for an access mode (`"policy"`: `read-only`, `workspace-write`, `full-access`; `dint job --policy`). `DINT_JOB_POLICY` is the mode for jobs that name none and `DINT_JOB_MAX_POLICY` the highest one a job may get.
+  - With a Logbook that is not on this machine, nothing runs until senders and roots are set, and both modes default to `read-only`.
+- **Kill switch.** `dint stop` cancels the turns `dint serve` is running and refuses new jobs until `dint resume` (`DINT_JOBS_STOPPED=1` does the same from the environment).
+- **Breaking:** a job without `cwd` is rejected unless `DINT_JOB_CWD` names a folder. It used to run in whatever folder `dint serve` was started from. A relative `cwd` is rejected as well.
+- `dint job` reports a rejected job and its reason instead of waiting; `dint status` shows the job policy.
 - Long chats are read in full: `dint list`, `dint last` and resuming a chat no longer stop at the first 100 rows.
 - `dint chats` lists every chat. Chat headers get a `#chat-header` tag so they are found however many turns have been posted since; chats started before this are listed while they are among the most recent rows.
 - Turns are ordered by their `parentId` chain instead of by timestamp, so rows posted within the same instant no longer swap places. New rows carry millisecond timestamps.

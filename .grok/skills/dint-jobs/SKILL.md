@@ -30,7 +30,9 @@ Example:
 @test #job #grok {"engine":"grok","cwd":"C:\\Users\\JohanIsaksson\\src\\dint","prompt":"Reply with only: pong"}
 ```
 
-Plain text after the tags is also valid: `@test #job #claude Summarize this repo`.
+Plain text after the tags is also valid: `@test #job #claude Summarize this repo`. It names no folder, so it only runs when serve has `DINT_JOB_CWD` set.
+
+`cwd` must be an absolute path. Add `"policy":"read-only"` (or `workspace-write`, `full-access`) to ask for an access mode; serve refuses a mode above its `DINT_JOB_MAX_POLICY`.
 
 Do not post `#job-run`. That is the serve ack. Do not tag `#job` on chat turns.
 
@@ -38,7 +40,9 @@ Do not post `#job-run`. That is the serve ack. Do not tag `#job` on chat turns.
 
 Poll `get_messages` with search `#job-run` (or `#job-run` plus `#chat-` if available). Find the row whose JSON has `"jobId":"<id from post_message>"` or whose `parentId` is that id. Read `chatId`.
 
-If nothing appears, serve is not running or the webhook is registered on a different Logbook.
+If serve refuses the job it replies with `#job-rejected` instead (same `jobId` / `parentId`); the JSON `reason` says why (sender or folder not allowed, no cwd, mode too high, jobs stopped). Do not repost the job unchanged.
+
+If neither appears, serve is not running or the webhook is registered on a different Logbook.
 
 ## Read the answer
 

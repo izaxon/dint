@@ -35,6 +35,28 @@ def test_cli_argv_resume() -> None:
     assert "--resume=ses-c" in copilot.argv("hi", r"C:\proj", "ses-c")
 
 
+def test_policy_maps_to_each_cli() -> None:
+    def flag_value(argv: list[str], flag: str) -> str:
+        return argv[argv.index(flag) + 1]
+
+    claude = ClaudeEngine(binary="claude")
+    assert flag_value(claude.argv("hi", ".", None, "read-only"), "--permission-mode") == "plan"
+    assert flag_value(claude.argv("hi", ".", None, "workspace-write"), "--permission-mode") == "acceptEdits"
+    assert flag_value(claude.argv("hi", ".", "s", "full-access"), "--permission-mode") == "bypassPermissions"
+    codex = CodexEngine(binary="codex")
+    assert flag_value(codex.argv("hi", ".", None, "read-only"), "-s") == "read-only"
+    assert flag_value(codex.argv("hi", ".", None, "full-access"), "-s") == "danger-full-access"
+    approve_all = ((GrokEngine(binary="grok"), "--always-approve"), (CopilotEngine(binary="copilot"), "--allow-all"))
+    for engine, flag in approve_all:
+        assert flag not in engine.argv("hi", ".", None, "read-only")
+        assert flag not in engine.argv("hi", ".", None, "workspace-write")
+        assert flag in engine.argv("hi", ".", None, "full-access")
+        # No policy: the chat keeps the adapter's long-standing default.
+        legacy = engine.argv("hi", ".", None)
+        assert flag in legacy
+        assert legacy[legacy.index("-p") + 1] == "hi"
+
+
 def test_claude_resume_session_and_tools() -> None:
     events = parse_claude_line('{"type":"system","subtype":"init","session_id":"ses-1"}')
     events += parse_claude_line(

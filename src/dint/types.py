@@ -25,6 +25,7 @@ class Chat:
     cwd: str
     external_session_id: str | None = None
     header_id: str | None = None
+    policy: str | None = None
     tail_id: str | None = None
 
 
@@ -34,7 +35,11 @@ class Engine(Protocol):
     name: str
 
     def send(self, prompt: str, *, cwd: str, session_id: str | None) -> Iterator[Event]:
-        """Run one turn. Pass session_id to resume."""
+        """Run one turn. Pass session_id to resume.
+
+        Engines that honor an access mode also take `policy` (see dint.policy.POLICIES);
+        the router only passes it for chats that have one.
+        """
 
     def cancel(self) -> None:
         """Stop the in-flight turn, if any."""

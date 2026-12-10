@@ -60,6 +60,8 @@ class ChatLog:
             "text": text,
             "ts": _now(),
         }
+        if chat.policy:
+            payload["policy"] = chat.policy
         msg_id = _id(
             self.logbook.post_message(
                 format_content(self.project, tags, payload),
@@ -87,6 +89,7 @@ class ChatLog:
             external_session_id=session,
             header_id=header.get("id"),
             tail_id=rows[-1].get("id"),
+            policy=header.get("policy") or None,
         )
 
     def list_messages(self, chat_id: str) -> list[dict[str, Any]]:

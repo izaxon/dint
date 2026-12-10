@@ -19,17 +19,22 @@ class CopilotEngine(CliEngine):
             binary or os.environ.get("DINT_COPILOT_BIN") or shutil.which("copilot") or "copilot"
         )
 
-    def argv(self, prompt: str, cwd: str, session_id: str | None) -> list[str]:
+    def argv(
+        self, prompt: str, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> list[str]:
         cmd = [
             self.binary,
             "-C",
             cwd,
             "--output-format",
             "json",
-            "--allow-all",
             "-p",
             prompt,
         ]
+        # Copilot has one switch dint uses: approve everything, or leave its defaults,
+        # where a headless run refuses what it would have asked about.
+        if policy in (None, "full-access"):
+            cmd.insert(-2, "--allow-all")
         if session_id:
             cmd.append(f"--resume={session_id}")
         return cmd

@@ -17,17 +17,23 @@ from dint import __version__
 from dint.envfile import home_env_path
 from dint.logbook import extract_json, format_content
 from dint.logbook.mcp import McpLogbook
+from dint.policy import POLICIES, JobPolicy, project_of, stopped
 from dint.router import ENGINES, Router
 from dint.runtime import webhook_secret
 
 JOB_TAG = "job"
 ACK_TAG = "job-run"
+REJECT_TAG = "job-rejected"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_BODY = 1_000_000
 _job_lock = threading.Lock()
 
 
-def post_job(router: Router, engine: str, prompt: str, cwd: str = ".") -> str:
+class JobRejected(RuntimeError):
+    """dint serve refused the job; the message is its reason."""
+
+
+def post_job(router: Router, engine: str, prompt: str, cwd: str = ".", *, policy: str = "") -> str:
     engine = engine.strip().lower()
     if engine not in ENGINES:
         raise ValueError(f"unknown engine: {engine}")
@@ -39,6 +45,10 @@ def post_job(router: Router, engine: str, prompt: str, cwd: str = ".") -> str:
         "cwd": os.path.abspath(cwd),
         "prompt": prompt,
     }
+    if policy:
+        if policy not in POLICIES:
+            raise ValueError(f"unknown policy: {policy}")
+        job["policy"] = policy
     content = format_content(router.store.project, [JOB_TAG, engine], job)
     result = router.store.logbook.post_message(content)
     return str(result.get("id") or result.get("Id") or "")
@@ -50,6 +60,9 @@ def wait_for_job_chat(router: Router, job_id: str, *, timeout: float = 20) -> st
         chat_id = _chat_id_for_job(router, job_id)
         if chat_id:
             return chat_id
+        reason = _rejection_for_job(router, job_id)
+        if reason:
+            raise JobRejected(reason)
         time.sleep(0.4)
     return None
 
@@ -65,11 +78,24 @@ def _chat_id_for_job(router: Router, job_id: str) -> str | None:
     return None
 
 
+def _rejection_for_job(router: Router, job_id: str) -> str | None:
+    for item in router.store.logbook.get_messages(f"#{REJECT_TAG}", length=50):
+        parent = str(item.get("parentId") or item.get("ParentId") or "")
+        rec = extract_json(str(item.get("content") or item.get("Content") or "")) or {}
+        if rec.get("jobId") == job_id or parent == job_id:
+            return str(rec.get("reason") or "rejected")
+    return None
+
+
 def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | None:
+    """engine, prompt, cwd and policy as the message states them; cwd and policy may be empty.
+
+    Whether the job may run, and where, is decided by JobPolicy.check.
+    """
     names = {_norm_tag(t) for t in (tags or [])}
     if not names:
         names = {part[1:].lower() for part in content.split() if part.startswith("#")}
-    if JOB_TAG not in names or ACK_TAG in names:
+    if JOB_TAG not in names or names & {ACK_TAG, REJECT_TAG}:
         return None
     payload = extract_json(content) or {}
     engine = str(payload.get("engine") or "").strip().lower()
@@ -78,17 +104,24 @@ def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | N
     prompt = str(payload.get("prompt") or payload.get("text") or "").strip()
     if not prompt:
         prompt = _strip_meta(content).strip()
-    cwd = str(payload.get("cwd") or os.getcwd())
     if engine not in ENGINES or not prompt:
         return None
-    return {"engine": engine, "cwd": os.path.abspath(cwd), "prompt": prompt}
+    return {
+        "engine": engine,
+        "cwd": str(payload.get("cwd") or "").strip(),
+        "prompt": prompt,
+        "policy": str(payload.get("policy") or "").strip().lower(),
+    }
 
 
-def handle_event(payload: dict[str, Any], router: Router) -> str | None:
-    """Run the #job a webhook points at.
+def handle_event(
+    payload: dict[str, Any], router: Router, policy: JobPolicy | None = None
+) -> str | None:
+    """Run the #job a webhook points at, if this machine's job policy allows it.
 
     The webhook only names a message id. The job itself is always read back from
     Logbook, so a request can never smuggle in its own engine, cwd or prompt.
+    A refused job gets a #job-rejected reply with the reason and returns None.
     """
     event_type = _pick(payload, "eventType")
     if event_type and str(event_type) not in {"message.created"}:
@@ -116,6 +149,8 @@ def handle_event(payload: dict[str, Any], router: Router) -> str | None:
         if existing:
             print(f"job {message_id} already chat {existing}", flush=True)
             return existing
+        if _rejection_for_job(router, message_id):
+            return None
         started = getattr(router, "_started_jobs", None)
         if started is None:
             started = set()
@@ -123,9 +158,22 @@ def handle_event(payload: dict[str, Any], router: Router) -> str | None:
         if message_id in started:
             return None
         started.add(message_id)
-    chat_id = router.start_chat(job["engine"], job["cwd"])
-    _ack(router, message_id, chat_id, job)
-    print(f"job {message_id} -> chat {chat_id}", flush=True)
+    sender = _sender(row)
+    decision = (policy or JobPolicy.from_env(router.store.project)).check(
+        job, sender=sender, project=project_of(content)
+    )
+    if not decision.ok:
+        _reject(router, message_id, decision.reason, sender, job)
+        print(f"job {message_id} rejected: {decision.reason}", file=sys.stderr, flush=True)
+        return None
+    job = {**job, "cwd": decision.cwd, "policy": decision.policy or ""}
+    chat_id = router.start_chat(job["engine"], job["cwd"], policy=decision.policy)
+    _ack(router, message_id, chat_id, job, sender)
+    print(
+        f"job {message_id} -> chat {chat_id} sender={sender or '-'} "
+        f"policy={decision.policy or 'engine default'} cwd={job['cwd']}",
+        flush=True,
+    )
     threading.Thread(
         target=_run_send,
         args=(router, chat_id, job["prompt"]),
@@ -140,11 +188,16 @@ def serve(host: str = "127.0.0.1", port: int = 8787, *, register: bool = True) -
     if not secret:
         raise RuntimeError("LOGBOOK_WEBHOOK_SECRET is not set; dint serve only runs signed webhooks")
     router = Router()
-    httpd = ThreadingHTTPServer((host, port), _handler(router, secret=secret, host=host))
+    policy = JobPolicy.from_env(router.store.project)
+    httpd = ThreadingHTTPServer((host, port), _handler(router, secret=secret, host=host, policy=policy))
     hook = f"http://{host}:{port}/webhook"
     print(f"dint jobs listening on {hook}", flush=True)
+    print("job policy: " + "; ".join(policy.describe()), flush=True)
+    for problem in policy.problems():
+        print(f"job policy: {problem} - every job will be rejected", file=sys.stderr, flush=True)
     thread = threading.Thread(target=httpd.serve_forever, name="dint-serve", daemon=True)
     thread.start()
+    threading.Thread(target=_watch_stop, args=(router,), name="dint-stop", daemon=True).start()
     if register:
         _try_register(hook, secret)
     else:
@@ -161,8 +214,25 @@ def serve(host: str = "127.0.0.1", port: int = 8787, *, register: bool = True) -
         print("stopped", flush=True)
 
 
+def _watch_stop(router: Router, *, interval: float = 1.0, rounds: int | None = None) -> None:
+    """The kill switch reaches turns that are already running, not only new jobs."""
+    was_stopped = False
+    while rounds is None or rounds > 0:
+        now = stopped()
+        if now:
+            n = router.cancel_all()
+            if n or not was_stopped:
+                print(f"jobs stopped; cancelled {n} running turn(s)", file=sys.stderr, flush=True)
+        elif was_stopped:
+            print("jobs resumed", flush=True)
+        was_stopped = now
+        if rounds is not None:
+            rounds -= 1
+        time.sleep(interval)
+
+
 def _handler(
-    router: Router, *, secret: str, host: str = "127.0.0.1"
+    router: Router, *, secret: str, host: str = "127.0.0.1", policy: JobPolicy | None = None
 ) -> type[BaseHTTPRequestHandler]:
     seen: set[str] = set()
     loopback_only = host in LOOPBACK_HOSTS
@@ -224,7 +294,7 @@ def _handler(
                 if len(seen) > 500:
                     seen.clear()
             try:
-                chat_id = handle_event(payload, router)
+                chat_id = handle_event(payload, router, policy)
             except Exception as e:
                 print(f"job error: {e}", file=sys.stderr, flush=True)
                 self.send_error(500, str(e)[:200])
@@ -259,11 +329,46 @@ def _run_send(router: Router, chat_id: str, prompt: str) -> None:
         print(f"job chat {chat_id} failed: {e}", file=sys.stderr, flush=True)
 
 
-def _ack(router: Router, job_id: str, chat_id: str, job: dict[str, str]) -> None:
+def _reject(router: Router, job_id: str, reason: str, sender: str, job: dict[str, str]) -> None:
+    content = format_content(
+        router.store.project,
+        [REJECT_TAG, job["engine"]],
+        {
+            "jobId": job_id,
+            "status": "rejected",
+            "reason": reason,
+            "sender": sender,
+            "engine": job["engine"],
+            "cwd": job.get("cwd") or "",
+        },
+    )
+    try:
+        router.store.logbook.post_message(content, parent_id=job_id or None)
+    except Exception as e:
+        print(f"job rejection not logged: {e}", file=sys.stderr, flush=True)
+
+
+def _sender(row: dict[str, Any]) -> str:
+    """Who posted the job, as Logbook reports it.
+
+    A local logbook-server stores the userId the client sent, so there it is a
+    label, not proof; the API key is what keeps strangers out.
+    """
+    return str(row.get("userId") or row.get("UserId") or "").strip()
+
+
+def _ack(router: Router, job_id: str, chat_id: str, job: dict[str, str], sender: str = "") -> None:
     content = format_content(
         router.store.project,
         [ACK_TAG, job["engine"], f"chat-{chat_id}"],
-        {"chatId": chat_id, "engine": job["engine"], "cwd": job["cwd"], "jobId": job_id},
+        {
+            "chatId": chat_id,
+            "engine": job["engine"],
+            "cwd": job["cwd"],
+            "jobId": job_id,
+            "sender": sender,
+            "policy": job.get("policy") or "",
+        },
     )
     try:
         router.store.logbook.post_message(content, parent_id=job_id or None)
