@@ -26,6 +26,9 @@ ACK_TAG = "job-run"
 REJECT_TAG = "job-rejected"
 CANCEL_TAG = "cancel"
 CANCEL_ACK_TAG = "cancel-run"
+DONE_TAG = "job-done"
+FAILED_TAG = "job-failed"
+RESULT_CHARS = 4000
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_BODY = 1_000_000
 _job_lock = threading.Lock()
@@ -75,15 +78,10 @@ def wait_for_job_chat(router: Router, job_id: str, *, timeout: float = 20) -> st
     return None
 
 
-def _chat_id_for_job(router: Router, job_id: str) -> str | None:
-    for item in router.store.logbook.get_messages(f"#{ACK_TAG}", length=50):
-        parent = str(item.get("parentId") or item.get("ParentId") or "")
-        rec = extract_json(str(item.get("content") or item.get("Content") or "")) or {}
-        if rec.get("jobId") == job_id or parent == job_id:
-            chat_id = rec.get("chatId")
-            if chat_id:
-                return str(chat_id)
-    return None
+def _chat_id_for_job(router: Router, job_id: str, channel: Any = None) -> str | None:
+    rec = _reply_for(router, job_id, ACK_TAG, channel)
+    chat_id = (rec or {}).get("chatId")
+    return str(chat_id) if chat_id else None
 
 
 def post_cancel(router: Router, chat_id: str) -> str:
@@ -98,29 +96,43 @@ def parse_cancel(content: str, tags: list[str] | None = None) -> str | None:
     names = {_norm_tag(t) for t in (tags or [])}
     if not names:
         names = {part[1:].lower() for part in content.split() if part.startswith("#")}
-    if CANCEL_TAG not in names or names & {JOB_TAG, ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG}:
+    if CANCEL_TAG not in names or names & {JOB_TAG, ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG, DONE_TAG, FAILED_TAG}:
         return None
     payload = extract_json(content) or {}
     chat_id = str(payload.get("chatId") or "").strip() or _strip_meta(content).strip()
     return chat_id if chat_id and " " not in chat_id else None
 
 
-def _reply_for(router: Router, message_id: str, tag: str) -> dict[str, Any] | None:
-    for item in router.store.logbook.get_messages(f"#{tag}", length=50):
+def _reply_for(
+    router: Router, message_id: str, tag: str, channel: Any = None
+) -> dict[str, Any] | None:
+    """dint's reply to a message: the row tagged `tag` that answers message_id.
+
+    `channel` is where the message came from and where replies go: anything with
+    `.logbook` and `.project`. The default is the local ledger.
+    """
+    logbook = (channel or router.store).logbook
+    children = getattr(logbook, "get_children", None)
+    if callable(children):
+        # Exact, and it still works where a reply hides its parent from searches.
+        rows = [r for r in children(message_id) if f"#{tag}" in _content(r).split()]
+    else:
+        rows = logbook.get_messages(f"#{tag}", length=50)
+    for item in rows:
         parent = str(item.get("parentId") or item.get("ParentId") or "")
-        rec = extract_json(str(item.get("content") or item.get("Content") or "")) or {}
+        rec = extract_json(_content(item)) or {}
         if rec.get("jobId") == message_id or parent == message_id:
-            return rec
+            return {**rec, "id": _row_id(item)}
     return None
 
 
-def _rejection_for_job(router: Router, job_id: str) -> str | None:
-    for item in router.store.logbook.get_messages(f"#{REJECT_TAG}", length=50):
-        parent = str(item.get("parentId") or item.get("ParentId") or "")
-        rec = extract_json(str(item.get("content") or item.get("Content") or "")) or {}
-        if rec.get("jobId") == job_id or parent == job_id:
-            return str(rec.get("reason") or "rejected")
-    return None
+def _rejection_for_job(router: Router, job_id: str, channel: Any = None) -> str | None:
+    rec = _reply_for(router, job_id, REJECT_TAG, channel)
+    return str(rec.get("reason") or "rejected") if rec else None
+
+
+def _content(row: dict[str, Any]) -> str:
+    return str(row.get("content") or row.get("Content") or "")
 
 
 def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | None:
@@ -132,7 +144,7 @@ def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | N
     names = {_norm_tag(t) for t in (tags or [])}
     if not names:
         names = {part[1:].lower() for part in content.split() if part.startswith("#")}
-    if JOB_TAG not in names or names & {ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG}:
+    if JOB_TAG not in names or names & {ACK_TAG, REJECT_TAG, CANCEL_ACK_TAG, DONE_TAG, FAILED_TAG}:
         return None
     payload = extract_json(content) or {}
     engine = str(payload.get("engine") or "").strip().lower()
@@ -179,21 +191,34 @@ def handle_event(
     if row is None:
         print(f"job {message_id} not found in logbook; ignored", file=sys.stderr, flush=True)
         return None
-    content = str(row.get("content") or row.get("Content") or "")
+    return handle_row(row, router, policy)
+
+
+def handle_row(
+    row: dict[str, Any], router: Router, policy: JobPolicy | None = None, channel: Any = None
+) -> str | None:
+    """Run the #job or #cancel in a message row, whichever way the row got here.
+
+    Replies (#job-run, #job-rejected, #cancel-run) go to `channel`; the chat itself
+    always runs through the local router and ledger.
+    """
+    channel = channel or router.store
+    message_id = _row_id(row)
+    content = _content(row)
     tags = _as_tags(row.get("tags") or row.get("Tags"))
-    policy = policy or JobPolicy.from_env(router.store.project)
+    policy = policy or JobPolicy.from_env(channel.project)
     cancel_chat = parse_cancel(content, tags)
     if cancel_chat:
-        return _handle_cancel(router, policy, message_id, cancel_chat, row, content)
+        return _handle_cancel(router, policy, message_id, cancel_chat, row, content, channel)
     job = parse_job(content, tags)
     if job is None:
         return None
     with _job_lock:
-        existing = _chat_id_for_job(router, message_id)
+        existing = _chat_id_for_job(router, message_id, channel)
         if existing:
             print(f"job {message_id} already chat {existing}", flush=True)
             return existing
-        if _rejection_for_job(router, message_id):
+        if _rejection_for_job(router, message_id, channel):
             return None
         started = getattr(router, "_started_jobs", None)
         if started is None:
@@ -205,7 +230,7 @@ def handle_event(
     sender = _sender(row)
 
     def refuse(reason: str) -> None:
-        _reject(router, message_id, reason, sender, job)
+        _reject(channel, message_id, reason, sender, job)
         print(f"job {message_id} rejected: {reason}", file=sys.stderr, flush=True)
 
     chat_id = job["chatId"]
@@ -232,15 +257,21 @@ def handle_event(
         job = {**job, "cwd": decision.cwd, "policy": decision.policy or ""}
         chat_id = router.start_chat(job["engine"], job["cwd"], policy=decision.policy)
         _busy(router).add(chat_id)
-    _ack(router, message_id, chat_id, job, sender)
+    ack_id = _ack(channel, message_id, chat_id, job, sender)
     print(
         f"job {message_id} -> chat {chat_id} sender={sender or '-'} "
         f"policy={decision.policy or 'engine default'} cwd={job['cwd']}",
         flush=True,
     )
+    report = None
+    if getattr(channel, "reports_results", False):
+        # The asker cannot read the local ledger; send the outcome back where they asked.
+        def report() -> None:
+            _report(router, channel, message_id, ack_id, chat_id)
+
     threading.Thread(
         target=_run_send,
-        args=(router, chat_id, job["prompt"], _seconds(job.get("timeout"))),
+        args=(router, chat_id, job["prompt"], _seconds(job.get("timeout")), report),
         daemon=True,
         name=f"dint-job-{chat_id}",
     ).start()
@@ -275,15 +306,23 @@ def _continued(router: Router, job: dict[str, str]) -> tuple[dict[str, str], str
 
 
 def _handle_cancel(
-    router: Router, policy: JobPolicy, message_id: str, chat_id: str, row: dict[str, Any], content: str
+    router: Router,
+    policy: JobPolicy,
+    message_id: str,
+    chat_id: str,
+    row: dict[str, Any],
+    content: str,
+    channel: Any,
 ) -> None:
     with _job_lock:
-        if _reply_for(router, message_id, CANCEL_ACK_TAG) or _rejection_for_job(router, message_id):
+        if _reply_for(router, message_id, CANCEL_ACK_TAG, channel) or _rejection_for_job(
+            router, message_id, channel
+        ):
             return None
     sender = _sender(row)
     refusal = policy.refuses(sender=sender, project=project_of(content))
     if refusal:
-        _reject(router, message_id, refusal, sender, {"engine": "", "cwd": ""})
+        _reject(channel, message_id, refusal, sender, {"engine": "", "cwd": ""})
         print(f"cancel {message_id} rejected: {refusal}", file=sys.stderr, flush=True)
         return None
     running = chat_id in router._active
@@ -291,12 +330,12 @@ def _handle_cancel(
         router.cancel(chat_id)
     status = "cancelling" if running else "not-running"
     reply = format_content(
-        router.store.project,
-        [CANCEL_ACK_TAG, f"chat-{chat_id}"],
+        channel.project,
+        _tags(channel, CANCEL_ACK_TAG, f"chat-{chat_id}"),
         {"jobId": message_id, "chatId": chat_id, "status": status, "sender": sender},
     )
     try:
-        router.store.logbook.post_message(reply, parent_id=message_id)
+        channel.logbook.post_message(reply, parent_id=message_id)
     except Exception as e:
         print(f"cancel reply not logged: {e}", file=sys.stderr, flush=True)
     print(f"cancel {message_id} chat {chat_id} {status} sender={sender or '-'}", flush=True)
@@ -318,6 +357,9 @@ def serve(host: str = "127.0.0.1", port: int = 8787, *, register: bool = True) -
     thread = threading.Thread(target=httpd.serve_forever, name="dint-serve", daemon=True)
     thread.start()
     threading.Thread(target=_watch_stop, args=(router,), name="dint-stop", daemon=True).start()
+    from dint import intake
+
+    intake.start(router)  # jobs posted in a hosted Codicent project, if one is configured
     if register:
         _try_register(hook, secret)
     else:
@@ -440,7 +482,47 @@ def _seconds(value: str | None) -> float | None:
     return seconds if seconds > 0 else None
 
 
-def _run_send(router: Router, chat_id: str, prompt: str, timeout: float | None = None) -> None:
+def _tags(channel: Any, status: str, *extra: str) -> list[str]:
+    """Reply tags. A shared server may act on tags, so there a reply carries only its own."""
+    return [status] if getattr(channel, "plain_tags", False) else [status, *[t for t in extra if t]]
+
+
+def _report(router: Router, channel: Any, job_id: str, ack_id: str, chat_id: str) -> None:
+    """Post how the turn ended as #job-done or #job-failed, chained onto the #job-run."""
+    bot = error = None
+    for turn in router.list_turns(chat_id):
+        role = turn.get("role")
+        if role == "user":
+            bot = error = None
+        elif role == "bot":
+            bot = turn
+        elif role == "error":
+            error = turn
+    payload: dict[str, Any] = {"jobId": job_id, "chatId": chat_id, "status": "failed" if error else "done"}
+    if error:
+        payload["error"] = _clip(str(error.get("text") or "error"), 2000)
+    text = str((bot or {}).get("text") or "")
+    if text:
+        payload["text"] = _clip(text, RESULT_CHARS)
+        payload["truncated"] = len(text) > RESULT_CHARS
+    content = format_content(channel.project, _tags(channel, FAILED_TAG if error else DONE_TAG), payload)
+    try:
+        channel.logbook.post_message(content, parent_id=ack_id or job_id)
+    except Exception as e:
+        print(f"job {job_id} result not reported: {e}", file=sys.stderr, flush=True)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _run_send(
+    router: Router,
+    chat_id: str,
+    prompt: str,
+    timeout: float | None = None,
+    report: Any = None,
+) -> None:
     try:
         print(f"job chat {chat_id} starting", flush=True)
         n_text = 0
@@ -457,12 +539,14 @@ def _run_send(router: Router, chat_id: str, prompt: str, timeout: float | None =
         print(f"job chat {chat_id} failed: {e}", file=sys.stderr, flush=True)
     finally:
         _busy(router).discard(chat_id)
+        if report is not None:
+            report()
 
 
-def _reject(router: Router, job_id: str, reason: str, sender: str, job: dict[str, str]) -> None:
+def _reject(channel: Any, job_id: str, reason: str, sender: str, job: dict[str, str]) -> None:
     content = format_content(
-        router.store.project,
-        [REJECT_TAG, job["engine"]] if job["engine"] else [REJECT_TAG],
+        channel.project,
+        _tags(channel, REJECT_TAG, job["engine"]),
         {
             "jobId": job_id,
             "status": "rejected",
@@ -473,7 +557,7 @@ def _reject(router: Router, job_id: str, reason: str, sender: str, job: dict[str
         },
     )
     try:
-        router.store.logbook.post_message(content, parent_id=job_id or None)
+        channel.logbook.post_message(content, parent_id=job_id or None)
     except Exception as e:
         print(f"job rejection not logged: {e}", file=sys.stderr, flush=True)
 
@@ -487,10 +571,10 @@ def _sender(row: dict[str, Any]) -> str:
     return str(row.get("userId") or row.get("UserId") or "").strip()
 
 
-def _ack(router: Router, job_id: str, chat_id: str, job: dict[str, str], sender: str = "") -> None:
+def _ack(channel: Any, job_id: str, chat_id: str, job: dict[str, str], sender: str = "") -> str:
     content = format_content(
-        router.store.project,
-        [ACK_TAG, job["engine"], f"chat-{chat_id}"],
+        channel.project,
+        _tags(channel, ACK_TAG, job["engine"], f"chat-{chat_id}"),
         {
             "chatId": chat_id,
             "engine": job["engine"],
@@ -501,9 +585,11 @@ def _ack(router: Router, job_id: str, chat_id: str, job: dict[str, str], sender:
         },
     )
     try:
-        router.store.logbook.post_message(content, parent_id=job_id or None)
+        result = channel.logbook.post_message(content, parent_id=job_id or None)
+        return str(result.get("id") or result.get("Id") or "")
     except Exception as e:
         print(f"job ack failed: {e}", file=sys.stderr, flush=True)
+        return ""
 
 
 def _fetch_message(router: Router, message_id: str) -> dict[str, Any] | None:

@@ -14,6 +14,7 @@ class McpLogbook:
     def __init__(self, url: str, api_key: str = "") -> None:
         parsed = urllib.parse.urlparse(url)
         self.host = parsed.hostname or "127.0.0.1"
+        self.https = parsed.scheme == "https"
         self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self.path = "/mcp"
         self.api_key = api_key
@@ -127,7 +128,8 @@ class McpLogbook:
         if params is not None:
             body["params"] = params
         try:
-            conn = http.client.HTTPConnection(self.host, self.port, timeout=30)
+            connect = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
+            conn = connect(self.host, self.port, timeout=30)
             conn.request("POST", self.path, json.dumps(body).encode("utf-8"), self._headers())
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8")

@@ -49,8 +49,10 @@ class JobPolicy:
     max_policy: str = "full-access"
 
     @classmethod
-    def from_env(cls, project: str = "") -> JobPolicy:
-        remote = is_remote(os.environ.get("LOGBOOK_URL", ""))
+    def from_env(cls, project: str = "", *, remote: bool | None = None) -> JobPolicy:
+        """remote=True for a channel that is never this machine's own Logbook."""
+        if remote is None:
+            remote = is_remote(os.environ.get("LOGBOOK_URL", ""))
         projects = _names(os.environ.get("DINT_JOB_PROJECTS", "")) or _names(project)
         senders = _names(os.environ.get("DINT_JOB_SENDERS", ""))
         roots = tuple(

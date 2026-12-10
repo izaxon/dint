@@ -12,6 +12,8 @@
 - **Continue a chat from Logbook.** A `#job` with `chatId` (or `dint job <engine> --chat <chat>`) runs the next turn of that chat in the same engine session, folder and access mode. A job for a chat that is still working is rejected.
 - **Cancel across processes.** `@project #cancel {"chatId":"…"}` stops a turn that `dint serve` is running; `dint cancel` now posts it, so it works from another terminal. Serve answers with `#cancel-run`.
 - `dint show` reports `status` (`idle`, `working`, `done`, `error`), derived from the chat's rows, and the chat's access mode.
+- **Jobs from a hosted Codicent project.** With `DINT_INTAKE_URL`, `DINT_INTAKE_PROJECT` and `DINT_INTAKE_TOKEN`, `dint serve` polls that project for `#job` and `#cancel` over HTTPS and answers there with `#job-run`, `#job-rejected`, `#cancel-run` and, when the turn ends, `#job-done` or `#job-failed` with the reply text. No inbound port; the chat stays in the local Logbook. The intake always gets the remote job policy, and dint does not poll until `DINT_JOB_SENDERS` and `DINT_JOB_ROOTS` are set.
+- An `https://` `LOGBOOK_URL` with the MCP transport now connects over TLS.
 - **Turn timeout.** A turn is killed after `DINT_TURN_TIMEOUT` seconds (default 3600, `0` for none) and ends in an `error` row, so a hung CLI no longer holds its chat forever. A job may ask for less with `"timeout"` in its JSON.
 - A failing CLI's last stderr lines are part of the error (`claude exited 1: Error: not logged in`), and a CLI that cannot be started is reported as such instead of raising.
 - On Linux and macOS the engine runs in its own process group, so cancel and timeout also stop the helpers it started.
