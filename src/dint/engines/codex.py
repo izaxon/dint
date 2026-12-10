@@ -10,6 +10,12 @@ from typing import Any
 from dint.engines.base import CliEngine
 from dint.types import Event
 
+SANDBOX_MODES = {
+    "read-only": "read-only",
+    "workspace-write": "workspace-write",
+    "full-access": "danger-full-access",
+}
+
 
 class CodexEngine(CliEngine):
     name = "codex"
@@ -17,8 +23,11 @@ class CodexEngine(CliEngine):
     def __init__(self, binary: str | None = None) -> None:
         super().__init__(binary or os.environ.get("DINT_CODEX_BIN") or shutil.which("codex") or "codex")
 
-    def argv(self, prompt: str, cwd: str, session_id: str | None) -> list[str]:
-        # `codex exec resume` does not accept -C / -s; cwd is the subprocess cwd.
+    def argv(
+        self, prompt: str, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> list[str]:
+        # `codex exec resume` does not accept -C / -s; cwd is the subprocess cwd, and the
+        # sandbox of a resumed turn is whatever Codex applies itself, not `policy`.
         if session_id:
             return [
                 self.binary,
@@ -37,7 +46,7 @@ class CodexEngine(CliEngine):
             "-C",
             cwd,
             "-s",
-            os.environ.get("DINT_CODEX_SANDBOX", "workspace-write"),
+            SANDBOX_MODES.get(policy or "") or os.environ.get("DINT_CODEX_SANDBOX", "workspace-write"),
             prompt,
         ]
 

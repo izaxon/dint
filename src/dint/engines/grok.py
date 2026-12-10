@@ -24,11 +24,12 @@ class GrokEngine(CliEngine):
     def __init__(self, binary: str | None = None) -> None:
         super().__init__(binary or os.environ.get("DINT_GROK_BIN") or shutil.which("grok") or "grok")
 
-    def argv(self, prompt: str, cwd: str, session_id: str | None) -> list[str]:
+    def argv(
+        self, prompt: str, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> list[str]:
         cmd = [
             self.binary,
             "--no-auto-update",
-            "--always-approve",
             "--cwd",
             cwd,
             "--output-format",
@@ -36,6 +37,9 @@ class GrokEngine(CliEngine):
             "-p",
             prompt,
         ]
+        # Same as Copilot: approve everything, or leave Grok's defaults.
+        if policy in (None, "full-access"):
+            cmd.insert(2, "--always-approve")
         if session_id:
             cmd.extend(["--resume", session_id])
         return cmd

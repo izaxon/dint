@@ -9,7 +9,16 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from dint.jobs import _handler, handle_event, parse_job, post_job, wait_for_job_chat
+from dint.jobs import (
+    JobRejected,
+    _handler,
+    _watch_stop,
+    handle_event,
+    parse_job,
+    post_job,
+    wait_for_job_chat,
+)
+from dint.policy import JobPolicy, resume, stop
 from dint.logbook import ChatLog
 from dint.router import Router
 from dint.types import Event
@@ -63,7 +72,11 @@ def test_parse_job_ignores_ack() -> None:
     assert parse_job("@test #chat #user hi", ["chat", "user"]) is None
 
 
-def test_handle_event_starts_chat(monkeypatch) -> None:
+def _job(engine: str, cwd: object, prompt: str = "hi", **extra: str) -> str:
+    return f"@test #job #{engine} " + json.dumps({"engine": engine, "cwd": str(cwd), "prompt": prompt, **extra})
+
+
+def test_handle_event_starts_chat(monkeypatch, tmp_path) -> None:
     class Immediate(threading.Thread):
         def start(self) -> None:
             self.run()
@@ -78,7 +91,7 @@ def test_handle_event_starts_chat(monkeypatch) -> None:
         store=ChatLog(ledger, project="test"),
         engines={"claude": engine, "codex": FakeEngine("codex", [])},
     )
-    job_id = ledger.post_message('@test #job #claude {"prompt":"hi","cwd":"."}')["id"]
+    job_id = ledger.post_message(_job("claude", tmp_path))["id"]
     chat_id = handle_event(
         {
             "eventType": "message.created",
@@ -94,7 +107,7 @@ def test_handle_event_starts_chat(monkeypatch) -> None:
     assert any(t["role"] == "bot" and t["text"] == "ok" for t in router.list_turns(chat_id))
 
 
-def test_handle_event_ignores_content_in_the_webhook(monkeypatch) -> None:
+def test_handle_event_ignores_content_in_the_webhook(monkeypatch, tmp_path) -> None:
     class Immediate(threading.Thread):
         def start(self) -> None:
             self.run()
@@ -108,7 +121,7 @@ def test_handle_event_ignores_content_in_the_webhook(monkeypatch) -> None:
     # Unknown id: the forged body is never run.
     assert handle_event({"data": {"messageId": "nope", "tags": ["job"], "content": forged}}, router) is None
     # Known id: Logbook's body wins over the webhook's.
-    job_id = ledger.post_message('@test #job #grok {"engine":"grok","cwd":".","prompt":"hello"}')["id"]
+    job_id = ledger.post_message(_job("grok", tmp_path, "hello"))["id"]
     assert handle_event({"data": {"messageId": job_id, "tags": ["job"], "content": forged}}, router)
     assert [c["prompt"] for c in engine.calls] == ["hello"]
 
@@ -192,6 +205,197 @@ def test_handle_event_logbook_pascal_case(monkeypatch) -> None:
     )
     assert chat_id
     assert engine.calls[0]["prompt"] == "vad kan du göra?"
+
+
+def _sync_threads(monkeypatch) -> None:
+    class Immediate(threading.Thread):
+        def start(self) -> None:
+            self.run()
+
+    monkeypatch.setattr(threading, "Thread", Immediate)
+
+
+def _job_router(engine: str = "grok") -> tuple[Router, MemoryLogbook, FakeEngine]:
+    fake = FakeEngine(engine, [[Event(type="text", text="ok"), Event(type="done")]])
+    ledger = MemoryLogbook()
+    return Router(store=ChatLog(ledger, project="test"), engines={engine: fake}), ledger, fake
+
+
+def _post_as(ledger: MemoryLogbook, sender: str, content: str) -> str:
+    job_id = ledger.post_message(content)["id"]
+    ledger.posted[-1]["userId"] = sender
+    return job_id
+
+
+def _deliver(router: Router, job_id: str, policy: JobPolicy | None = None) -> str | None:
+    return handle_event({"data": {"messageId": job_id, "tags": ["job"]}}, router, policy)
+
+
+def _rejections(ledger: MemoryLogbook) -> list[dict]:
+    return [json.loads(m["content"].split(" ", 3)[3]) for m in ledger.posted if "#job-rejected" in m["content"]]
+
+
+def test_parse_job_does_not_invent_a_cwd() -> None:
+    job = parse_job("@test #job #claude Summarize this repo", ["job", "claude"])
+    assert job is not None and job["cwd"] == "" and job["policy"] == ""
+
+
+def test_job_without_cwd_is_rejected_and_logged(monkeypatch) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router("claude")
+    job_id = ledger.post_message("@test #job #claude Summarize this repo")["id"]
+    assert _deliver(router, job_id) is None
+    assert engine.calls == []
+    assert not any("#job-run" in m["content"] for m in ledger.posted)
+    (row,) = _rejections(ledger)
+    assert row["jobId"] == job_id and row["status"] == "rejected" and "cwd" in row["reason"]
+    assert ledger.posted[-1]["parentId"] == job_id
+
+
+def test_job_without_cwd_uses_the_configured_folder(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    monkeypatch.setenv("DINT_JOB_CWD", str(tmp_path))
+    router, ledger, engine = _job_router("claude")
+    job_id = ledger.post_message("@test #job #claude Summarize this repo")["id"]
+    assert _deliver(router, job_id)
+    assert engine.calls[0]["cwd"] == str(tmp_path.resolve())
+
+
+def test_job_outside_roots_is_rejected_before_ack(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    allowed, other = tmp_path / "allowed", tmp_path / "other"
+    allowed.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("DINT_JOB_ROOTS", str(allowed))
+    router, ledger, engine = _job_router()
+    assert _deliver(router, ledger.post_message(_job("grok", other))["id"]) is None
+    assert engine.calls == []
+    assert not any("#job-run" in m["content"] for m in ledger.posted)
+    assert "outside DINT_JOB_ROOTS" in _rejections(ledger)[0]["reason"]
+    inside = allowed / "repo"
+    inside.mkdir()
+    assert _deliver(router, ledger.post_message(_job("grok", inside))["id"])
+
+
+def test_job_from_unlisted_sender_is_rejected_and_logged(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    monkeypatch.setenv("DINT_JOB_SENDERS", "johan, dint")
+    router, ledger, engine = _job_router()
+    assert _deliver(router, _post_as(ledger, "session-bot", _job("grok", tmp_path))) is None
+    assert engine.calls == []
+    (row,) = _rejections(ledger)
+    assert row["sender"] == "session-bot" and "DINT_JOB_SENDERS" in row["reason"]
+    assert _deliver(router, _post_as(ledger, "Johan", _job("grok", tmp_path)))
+    ack = next(m for m in ledger.posted if "#job-run" in m["content"])
+    assert '"sender":"Johan"' in ack["content"]
+
+
+def test_job_for_another_project_is_rejected(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    job_id = ledger.post_message(_job("grok", tmp_path).replace("@test", "@elsewhere"))["id"]
+    assert _deliver(router, job_id) is None
+    assert engine.calls == []
+    assert "DINT_JOB_PROJECTS" in _rejections(ledger)[0]["reason"]
+
+
+def test_remote_logbook_rejects_everything_until_allowlists_are_set(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    monkeypatch.setenv("LOGBOOK_URL", "https://codicent.example")
+    router, ledger, engine = _job_router()
+    assert _deliver(router, _post_as(ledger, "johan", _job("grok", tmp_path))) is None
+    assert "DINT_JOB_SENDERS is not set" in _rejections(ledger)[0]["reason"]
+
+    monkeypatch.setenv("DINT_JOB_SENDERS", "johan")
+    assert _deliver(router, _post_as(ledger, "johan", _job("grok", tmp_path))) is None
+    assert "DINT_JOB_ROOTS is not set" in _rejections(ledger)[-1]["reason"]
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex", "grok", "copilot"])
+def test_remote_job_without_policy_runs_read_only(monkeypatch, tmp_path, engine) -> None:
+    _sync_threads(monkeypatch)
+    monkeypatch.setenv("LOGBOOK_URL", "https://codicent.example")
+    monkeypatch.setenv("DINT_JOB_SENDERS", "johan")
+    monkeypatch.setenv("DINT_JOB_ROOTS", str(tmp_path))
+    router, ledger, fake = _job_router(engine)
+    chat_id = _deliver(router, _post_as(ledger, "johan", _job(engine, tmp_path)))
+    assert chat_id
+    assert fake.calls[0]["policy"] == "read-only"
+    assert router.get_chat(chat_id).policy == "read-only"
+
+    # A wider mode has to be allowed on this machine, not just asked for.
+    wide = _post_as(ledger, "johan", _job(engine, tmp_path, policy="full-access"))
+    assert _deliver(router, wide) is None
+    assert "DINT_JOB_MAX_POLICY" in _rejections(ledger)[-1]["reason"]
+
+
+def test_local_job_keeps_engine_defaults_unless_a_policy_is_set(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, fake = _job_router()
+    assert _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert "policy" not in fake.calls[0]
+    fake.batches.append([Event(type="text", text="ok"), Event(type="done")])
+    assert _deliver(router, ledger.post_message(_job("grok", tmp_path, policy="read-only"))["id"])
+    assert fake.calls[1]["policy"] == "read-only"
+    assert _deliver(router, ledger.post_message(_job("grok", tmp_path, policy="root"))["id"]) is None
+    assert "unknown policy" in _rejections(ledger)[-1]["reason"]
+
+
+def test_rejected_job_is_not_run_or_rejected_twice(monkeypatch) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, _ = _job_router("claude")
+    job_id = ledger.post_message("@test #job #claude no cwd here")["id"]
+    assert _deliver(router, job_id) is None
+    # A redelivery after a restart only has Logbook to go on.
+    fresh = Router(store=ChatLog(ledger, project="test"), engines=router.engines)
+    assert _deliver(fresh, job_id) is None
+    assert len(_rejections(ledger)) == 1
+    with pytest.raises(JobRejected, match="cwd"):
+        wait_for_job_chat(router, job_id, timeout=1)
+
+
+def test_kill_switch_refuses_new_jobs_until_resumed(monkeypatch, tmp_path) -> None:
+    _sync_threads(monkeypatch)
+    router, ledger, engine = _job_router()
+    stop()
+    assert _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"]) is None
+    assert engine.calls == []
+    assert "stopped" in _rejections(ledger)[0]["reason"]
+    assert resume()
+    assert _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert len(engine.calls) == 1
+
+
+def test_kill_switch_cancels_running_turns(tmp_path) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Blocking(FakeEngine):
+        def send(self, prompt, *, cwd, session_id):
+            self.calls.append({"prompt": prompt})
+            started.set()
+            release.wait(5)
+            yield Event(type="error", text="cancelled")
+
+        def cancel(self) -> None:
+            self.cancelled = True
+            release.set()
+
+    engine = Blocking("grok", [])
+    ledger = MemoryLogbook()
+    router = Router(store=ChatLog(ledger, project="test"), engines={"grok": engine})
+    chat_id = _deliver(router, ledger.post_message(_job("grok", tmp_path))["id"])
+    assert chat_id and started.wait(5)
+    _watch_stop(router, interval=0, rounds=1)
+    assert not engine.cancelled
+    stop()
+    _watch_stop(router, interval=0, rounds=1)
+    assert engine.cancelled
+    for _ in range(100):
+        if any(t["role"] == "error" for t in router.list_turns(chat_id)):
+            break
+        threading.Event().wait(0.02)
+    assert router.list_turns(chat_id)[-1]["role"] == "error"
 
 
 SECRET = "test-secret"

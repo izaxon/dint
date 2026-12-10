@@ -15,8 +15,8 @@ class FakeEngine:
         self.calls: list[dict] = []
         self.cancelled = False
 
-    def send(self, prompt: str, *, cwd: str, session_id: str | None) -> Iterator[Event]:
-        self.calls.append({"prompt": prompt, "cwd": cwd, "session_id": session_id})
+    def send(self, prompt: str, *, cwd: str, session_id: str | None, **mode: str) -> Iterator[Event]:
+        self.calls.append({"prompt": prompt, "cwd": cwd, "session_id": session_id, **mode})
         yield from (self.batches.pop(0) if self.batches else [])
 
     def cancel(self) -> None:

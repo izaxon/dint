@@ -10,6 +10,14 @@ from typing import Any
 from dint.engines.base import CliEngine
 from dint.types import Event
 
+# In --print mode nothing can answer a permission prompt, so a tool call the mode
+# does not allow is refused rather than asked about.
+PERMISSION_MODES = {
+    "read-only": "plan",
+    "workspace-write": "acceptEdits",
+    "full-access": "bypassPermissions",
+}
+
 
 class ClaudeEngine(CliEngine):
     name = "claude"
@@ -17,7 +25,9 @@ class ClaudeEngine(CliEngine):
     def __init__(self, binary: str | None = None) -> None:
         super().__init__(binary or os.environ.get("DINT_CLAUDE_BIN") or shutil.which("claude") or "claude")
 
-    def argv(self, prompt: str, cwd: str, session_id: str | None) -> list[str]:
+    def argv(
+        self, prompt: str, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> list[str]:
         cmd = [
             self.binary,
             "--print",
@@ -25,7 +35,8 @@ class ClaudeEngine(CliEngine):
             "--output-format",
             "stream-json",
             "--permission-mode",
-            os.environ.get("DINT_CLAUDE_PERMISSION_MODE", "acceptEdits"),
+            PERMISSION_MODES.get(policy or "")
+            or os.environ.get("DINT_CLAUDE_PERMISSION_MODE", "acceptEdits"),
         ]
         if session_id:
             cmd.extend(["--resume", session_id])
