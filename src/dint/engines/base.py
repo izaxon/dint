@@ -17,14 +17,19 @@ class CliEngine:
         self.binary = binary
         self._running: RunningProcess | None = None
 
-    def argv(self, prompt: str, cwd: str, session_id: str | None) -> list[str]:
+    def argv(
+        self, prompt: str, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> list[str]:
+        """policy is None for a chat with no access mode: keep the adapter's own default."""
         raise NotImplementedError
 
     def parse_line(self, line: str, session_id: str | None) -> list[Event]:
         raise NotImplementedError
 
-    def send(self, prompt: str, *, cwd: str, session_id: str | None) -> Iterator[Event]:
-        running = spawn(self.argv(prompt, cwd, session_id), cwd=cwd)
+    def send(
+        self, prompt: str, *, cwd: str, session_id: str | None, policy: str | None = None
+    ) -> Iterator[Event]:
+        running = spawn(self.argv(prompt, cwd, session_id, policy), cwd=cwd)
         self._running = running
         sid = session_id
         done = False

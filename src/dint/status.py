@@ -6,6 +6,7 @@ import shutil
 from dint.envfile import home_dir
 from dint.logbook import LogbookError, default_logbook
 from dint.logbook.rest import RestLogbook
+from dint.policy import JobPolicy, stopped
 from dint.router import ENGINES
 from dint.runtime import jobs_url, pick_engine, serve_running
 
@@ -48,6 +49,15 @@ def run_status() -> int:
         print(f"serve:     OK  {hook}")
     else:
         print(f"serve:     down  {hook}  (started on first dint)")
+
+    try:
+        job_policy = JobPolicy.from_env(project)
+        print(f"jobs:      {'STOPPED (dint resume)' if stopped() else 'allowed'}; " + "; ".join(job_policy.describe()))
+        for problem in job_policy.problems():
+            print(f"note:      {problem} - every job will be rejected")
+    except ValueError as e:
+        print(f"jobs:      FAIL  {e}")
+        failed += 1
 
     engine = pick_engine()
     print(f"default:   {engine or 'NONE — install grok, claude, copilot, or codex'}")

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- **Job policy.** `dint serve` checks every `#job` before it starts an engine, and answers a refused job with a `#job-rejected` reply that carries the reason and the sender. `#job-run` now records sender and access mode too.
+  - `DINT_JOB_ROOTS` limits the folders jobs may run in. A job's `cwd` must be an absolute path to an existing folder.
+  - `DINT_JOB_SENDERS` and `DINT_JOB_PROJECTS` limit who may post jobs and to which project.
+  - A job can ask for an access mode (`"policy"`: `read-only`, `workspace-write`, `full-access`; `dint job --policy`). `DINT_JOB_POLICY` is the mode for jobs that name none and `DINT_JOB_MAX_POLICY` the highest one a job may get.
+  - With a Logbook that is not on this machine, nothing runs until senders and roots are set, and both modes default to `read-only`.
+- **Kill switch.** `dint stop` cancels the turns `dint serve` is running and refuses new jobs until `dint resume` (`DINT_JOBS_STOPPED=1` does the same from the environment).
+- **Breaking:** a job without `cwd` is rejected unless `DINT_JOB_CWD` names a folder. It used to run in whatever folder `dint serve` was started from. A relative `cwd` is rejected as well.
+- `dint job` reports a rejected job and its reason instead of waiting; `dint status` shows the job policy.
+
 ## 0.2.0
 
 - **Security:** `dint serve` only runs `#job` webhooks signed with `LOGBOOK_WEBHOOK_SECRET`, which dint now generates on first run and hands to the logbook-server it starts and to `register_webhook`. The job is always read back from Logbook by message id; a body in the request is ignored. Requests with an `Origin` header, a non-JSON content type, or a non-loopback `Host` are refused, so a web page or another local process can no longer start an engine with `--always-approve`. Stop a running 0.1.x `dint serve` after upgrading; `dint` warns while it is up.

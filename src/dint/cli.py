@@ -8,8 +8,9 @@ import sys
 import time
 from collections.abc import Callable
 
-from dint import __version__
+from dint import __version__, policy
 from dint.envfile import load_dotenv
+from dint.policy import POLICIES
 from dint.router import ENGINES, Router
 from dint.runtime import ensure_runtime, jobs_url, logbook_url, pick_engine, serve_running
 
@@ -24,6 +25,8 @@ COMMANDS = {
     "status",
     "job",
     "serve",
+    "stop",
+    "resume",
 }
 
 CHAT_REF_HELP = "chat id, a unique prefix of one, or 'last' (default)"
@@ -89,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("engine", choices=sorted(ENGINES))
     s.add_argument("args", nargs="+", help="optional cwd, then prompt")
     s.add_argument("--wait", action="store_true", help="follow the job and print its reply")
+    s.add_argument("--policy", choices=POLICIES, default="", help="access mode to ask dint serve for")
     s.add_argument(
         "--timeout", type=float, default=0, metavar="SECONDS", help="with --wait: give up after this long"
     )
@@ -98,7 +102,20 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=int(os.environ.get("DINT_JOBS_PORT", "8787")))
     s.add_argument("--no-register", action="store_true", help="do not call Logbook register_webhook")
 
+    sub.add_parser("stop", help="kill switch: cancel running jobs and refuse new ones")
+    sub.add_parser("resume", help="let dint serve run jobs again after `dint stop`")
+
     args = p.parse_args(argv)
+
+    if args.cmd == "stop":
+        print(f"jobs stopped ({policy.stop()}); `dint resume` to allow them again")
+        return 0
+    if args.cmd == "resume":
+        print("jobs resumed" if policy.resume() else "jobs were not stopped")
+        if policy.stopped():
+            print("DINT_JOBS_STOPPED is still set; jobs stay stopped", file=sys.stderr)
+            return 1
+        return 0
 
     if args.cmd == "status":
         from dint.status import run_status
@@ -125,12 +142,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
         if args.cmd == "job":
-            from dint.jobs import post_job, wait_for_job_chat
+            from dint.jobs import JobRejected, post_job, wait_for_job_chat
 
             cwd, prompt = _job_cwd_prompt(args.args)
-            job_id = post_job(router, args.engine, prompt, cwd)
+            job_id = post_job(router, args.engine, prompt, cwd, policy=args.policy)
             print(f"job\t{job_id}", file=sys.stderr if args.wait else sys.stdout)
-            chat_id = wait_for_job_chat(router, job_id)
+            try:
+                chat_id = wait_for_job_chat(router, job_id)
+            except JobRejected as e:
+                print(f"job rejected: {e}", file=sys.stderr)
+                return 1
             if not chat_id:
                 print("waiting for dint serve... try: dint chats", file=sys.stderr)
                 return 2
@@ -494,7 +515,7 @@ def _slash(
 
 
 def _slash_job(router: Router, engine: str, cwd: str, args: list[str]) -> None:
-    from dint.jobs import post_job, wait_for_job_chat
+    from dint.jobs import JobRejected, post_job, wait_for_job_chat
 
     if not args:
         print(f'/job [engine] prompt    e.g.  /job {engine} Summarize this repo', file=sys.stderr)
@@ -510,7 +531,11 @@ def _slash_job(router: Router, engine: str, cwd: str, args: list[str]) -> None:
         return
     job_id = post_job(router, job_engine, prompt, cwd)
     print(f"job\t{job_id}", file=sys.stderr)
-    new_chat = wait_for_job_chat(router, job_id)
+    try:
+        new_chat = wait_for_job_chat(router, job_id)
+    except JobRejected as e:
+        print(f"job rejected: {e}", file=sys.stderr)
+        return
     if new_chat:
         print(f"chat\t{new_chat}    dint last {new_chat}", file=sys.stderr)
     else:

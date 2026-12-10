@@ -89,11 +89,38 @@ From Logbook:
 {"engine":"claude","cwd":"/src/myproj","prompt":"Summarize this repo"}
 ```
 
-or `@test #job #grok Summarize this repo`.
+or `@test #job #grok Summarize this repo` (needs `DINT_JOB_CWD`, since it names no folder).
 
 `dint serve` listens on `http://127.0.0.1:8787/webhook`. If register fails, start logbook-server with `LOGBOOK_WEBHOOK_URL=http://127.0.0.1:8787/webhook` and `LOGBOOK_WEBHOOK_SECRET` from `~/.dint/.env`. Completed turns are stored on `#chat-<id>` like a normal `send`. Ack is `#job-run` (not `#job`, so it does not loop).
 
 Serve only runs webhooks signed with `LOGBOOK_WEBHOOK_SECRET` (generated on first run). It reads the job back from Logbook by message id and never trusts a body sent in the request, and it turns away browser requests (an `Origin` header, a non-JSON body, or a foreign `Host`). After upgrading from 0.1.x, stop the old `dint serve`; `dint` warns while it is still running.
+
+### Who may run what
+
+A `#job` is a prompt that an engine runs on this machine, so `dint serve` checks each one first. A refused job gets a `#job-rejected` reply with the reason; a job that runs gets `#job-run` with sender and access mode.
+
+| Env | Meaning | Local Logbook | Other Logbook |
+| --- | --- | --- | --- |
+| `DINT_JOB_SENDERS` | sender ids that may post jobs (comma-separated) | anyone | **required** |
+| `DINT_JOB_ROOTS` | folders jobs may run in (`;` on Windows, `:` elsewhere) | any folder | **required** |
+| `DINT_JOB_PROJECTS` | projects a job may be addressed to | `LOGBOOK_PROJECT` | `LOGBOOK_PROJECT` |
+| `DINT_JOB_CWD` | folder for a job that names none | none: job is rejected | none |
+| `DINT_JOB_POLICY` | access mode for a job that names none | the engine's default | `read-only` |
+| `DINT_JOB_MAX_POLICY` | highest mode a job may ask for | `full-access` | `read-only` |
+
+"Local" means `LOGBOOK_URL` points at this machine. There the Logbook API key is the boundary, and the sender is only the `userId` the client chose to send (`dint` for jobs from the CLI).
+
+A job asks for a mode with `"policy"` in its JSON or `dint job --policy`:
+
+| Mode | claude | codex | grok | copilot |
+| --- | --- | --- | --- | --- |
+| `read-only` | `--permission-mode plan` | `-s read-only` | no `--always-approve` | no `--allow-all` |
+| `workspace-write` | `acceptEdits` | `-s workspace-write` | no `--always-approve` | no `--allow-all` |
+| `full-access` | `bypassPermissions` | `-s danger-full-access` | `--always-approve` | `--allow-all` |
+
+Grok and Copilot only have the one switch here, so the two lower modes are the same for them: the CLI's own defaults, with nobody to answer an approval prompt. A chat keeps the mode it was started with. Chats you start yourself (`dint`, `dint send`) are not jobs and run as before.
+
+`dint stop` is the kill switch: it cancels the turns `dint serve` is running and refuses new jobs until `dint resume`.
 
 Agents should use Logbook MCP (`post_message` / `get_messages`) rather than a dint MCP. The contract is in [`.grok/skills/dint-jobs/SKILL.md`](.grok/skills/dint-jobs/SKILL.md).
 
