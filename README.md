@@ -137,6 +137,7 @@ Each chat is a Codicent-style thread: the header is the root; every later messag
 | `LOGBOOK_PROJECT` | `dint` |
 | `LOGBOOK_TRANSPORT` | `rest` |
 | `DINT_JOBS_PORT` | `8787` |
+| `DINT_TURN_TIMEOUT` | `3600` seconds per turn; `0` for no limit |
 | `LOGBOOK_WEBHOOK_SECRET` | generated on first run (HMAC for `#job` webhooks) |
 
 ## License

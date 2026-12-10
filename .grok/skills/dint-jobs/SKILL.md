@@ -32,7 +32,7 @@ Example:
 
 Plain text after the tags is also valid: `@test #job #claude Summarize this repo`. It names no folder, so it only runs when serve has `DINT_JOB_CWD` set.
 
-`cwd` must be an absolute path. Add `"policy":"read-only"` (or `workspace-write`, `full-access`) to ask for an access mode; serve refuses a mode above its `DINT_JOB_MAX_POLICY`.
+`cwd` must be an absolute path. Add `"policy":"read-only"` (or `workspace-write`, `full-access`) to ask for an access mode; serve refuses a mode above its `DINT_JOB_MAX_POLICY`. `"timeout":600` limits the turn to that many seconds (never more than serve's own `DINT_TURN_TIMEOUT`); a turn that hits it ends in an `error` row starting with `timeout after`.
 
 Do not post `#job-run`. That is the serve ack. Do not tag `#job` on chat turns.
 

@@ -9,6 +9,9 @@
   - With a Logbook that is not on this machine, nothing runs until senders and roots are set, and both modes default to `read-only`.
 - **Kill switch.** `dint stop` cancels the turns `dint serve` is running and refuses new jobs until `dint resume` (`DINT_JOBS_STOPPED=1` does the same from the environment).
 - **Breaking:** a job without `cwd` is rejected unless `DINT_JOB_CWD` names a folder. It used to run in whatever folder `dint serve` was started from. A relative `cwd` is rejected as well.
+- **Turn timeout.** A turn is killed after `DINT_TURN_TIMEOUT` seconds (default 3600, `0` for none) and ends in an `error` row, so a hung CLI no longer holds its chat forever. A job may ask for less with `"timeout"` in its JSON.
+- A failing CLI's last stderr lines are part of the error (`claude exited 1: Error: not logged in`), and a CLI that cannot be started is reported as such instead of raising.
+- On Linux and macOS the engine runs in its own process group, so cancel and timeout also stop the helpers it started.
 - `dint job` reports a rejected job and its reason instead of waiting; `dint status` shows the job policy.
 - Long chats are read in full: `dint list`, `dint last` and resuming a chat no longer stop at the first 100 rows.
 - `dint chats` lists every chat. Chat headers get a `#chat-header` tag so they are found however many turns have been posted since; chats started before this are listed while they are among the most recent rows.

@@ -111,6 +111,7 @@ def parse_job(content: str, tags: list[str] | None = None) -> dict[str, str] | N
         "cwd": str(payload.get("cwd") or "").strip(),
         "prompt": prompt,
         "policy": str(payload.get("policy") or "").strip().lower(),
+        "timeout": str(payload.get("timeout") or "").strip(),
     }
 
 
@@ -176,7 +177,7 @@ def handle_event(
     )
     threading.Thread(
         target=_run_send,
-        args=(router, chat_id, job["prompt"]),
+        args=(router, chat_id, job["prompt"], _seconds(job.get("timeout"))),
         daemon=True,
         name=f"dint-job-{chat_id}",
     ).start()
@@ -312,11 +313,19 @@ def _handler(
     return Handler
 
 
-def _run_send(router: Router, chat_id: str, prompt: str) -> None:
+def _seconds(value: str | None) -> float | None:
+    try:
+        seconds = float(value or 0)
+    except ValueError:
+        return None
+    return seconds if seconds > 0 else None
+
+
+def _run_send(router: Router, chat_id: str, prompt: str, timeout: float | None = None) -> None:
     try:
         print(f"job chat {chat_id} starting", flush=True)
         n_text = 0
-        for event in router.send(chat_id, prompt):
+        for event in router.send(chat_id, prompt, **({"timeout": timeout} if timeout else {})):
             if event.type == "text" and event.text:
                 n_text += 1
         bot = next((t for t in reversed(router.list_turns(chat_id)) if t.get("role") == "bot"), None)
