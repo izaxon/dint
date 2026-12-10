@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Long chats are read in full: `dint list`, `dint last` and resuming a chat no longer stop at the first 100 rows.
+- `dint chats` lists every chat. Chat headers get a `#chat-header` tag so they are found however many turns have been posted since; chats started before this are listed while they are among the most recent rows.
+- Turns are ordered by their `parentId` chain instead of by timestamp, so rows posted within the same instant no longer swap places. New rows carry millisecond timestamps.
+- A changed engine session id is written to Logbook when it changes, not only the first time, so the next turn resumes the right session after a restart.
+- A message with text after its JSON object (`{"prompt":"…"} thanks`) is parsed instead of ignored.
+
 ## 0.2.0
 
 - **Security:** `dint serve` only runs `#job` webhooks signed with `LOGBOOK_WEBHOOK_SECRET`, which dint now generates on first run and hands to the logbook-server it starts and to `register_webhook`. The job is always read back from Logbook by message id; a body in the request is ignored. Requests with an `Origin` header, a non-JSON content type, or a non-loopback `Host` are refused, so a web page or another local process can no longer start an engine with `--always-approve`. Stop a running 0.1.x `dint serve` after upgrading; `dint` warns while it is up.

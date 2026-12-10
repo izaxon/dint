@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from dint.logbook import ChatLog, format_content
+from dint.logbook import ChatLog, extract_json, format_content
 from dint.types import Chat
 
 
@@ -150,3 +150,55 @@ def test_list_chats_groups_headers() -> None:
     by_id = {c["chatId"]: c for c in chats}
     assert by_id["aaa111aaa111"]["engine"] == "claude"
     assert by_id["bbb222bbb222"]["preview"] == "second"
+
+
+def test_long_chat_lists_every_turn() -> None:
+    ledger = MemoryLogbook()
+    log = ChatLog(ledger, project="dint")
+    chat = Chat("long", "claude", "/proj")
+    log.post(chat, "header")
+    for i in range(130):
+        log.post(chat, "user", f"q{i}")
+        log.post(chat, "bot", f"a{i}")
+    turns = log.list_turns("long")
+    assert len(turns) == 260
+    assert [t["text"] for t in turns[:2]] == ["q0", "a0"]
+    assert turns[-1]["text"] == "a129"
+    assert log.get_chat("long").tail_id == ledger.posted[-1]["id"]
+
+
+def test_list_chats_finds_chats_buried_under_newer_turns() -> None:
+    ledger = MemoryLogbook()
+    log = ChatLog(ledger, project="dint")
+    for i in range(120):
+        log.post(Chat(f"c{i:03d}", "grok", f"/proj/{i}"), "header")
+    busy = Chat("busy", "claude", "/busy")
+    log.post(busy, "header")
+    for i in range(150):
+        log.post(busy, "user", f"q{i}")
+    chats = {c["chatId"]: c for c in log.list_chats()}
+    assert len(chats) == 121
+    assert chats["c000"]["cwd"] == "/proj/0" and chats["c000"]["engine"] == "grok"
+
+
+def test_paging_stops_when_the_logbook_ignores_start() -> None:
+    class NoPaging(MemoryLogbook):
+        def get_messages(self, search=None, *, start=0, length=100):
+            return super().get_messages(search, start=0, length=length)
+
+    ledger = NoPaging()
+    log = ChatLog(ledger, project="dint")
+    chat = Chat("np", "claude", "/proj")
+    log.post(chat, "header")
+    for i in range(150):
+        log.post(chat, "user", f"q{i}")
+    assert len(log.list_turns("np")) == 99
+
+
+def test_extract_json_ignores_text_after_the_object() -> None:
+    assert extract_json('@dint #job {"prompt":"hi {x}","n":1} thanks!\n-- sent from phone') == {
+        "prompt": "hi {x}",
+        "n": 1,
+    }
+    assert extract_json("no json here") is None
+    assert extract_json("@dint {broken") is None
